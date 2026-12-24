@@ -228,6 +228,7 @@ function getLiveDashboardData(requestedTabName) {
   }
 
   const students = [];
+  const comparison = { DIBELS: { school: null, grades: {} }, IXL: { school: null, grades: {} } };
   let gradedStudentCount = 0;
 
   for (let r = 1; r < lastRow; r++) {
@@ -241,12 +242,6 @@ function getLiveDashboardData(requestedTabName) {
     const homeroom = getStr(r, 'homeroom') || 'Unassigned';
     const tutoringRaw = getStr(r, 'tutoring');
     const tutoring = tutoringRaw.toLowerCase() === 'yes';
-
-    if (!canAccessStudent_(userInfo, grade, homeroom)) continue;
-    if (grade !== 'Unassigned') gradedStudentCount++;
-
-    const studentKey = rawId || ('ROW-' + sheetRow);
-    const displayName = rawName || ('Student #' + (students.length + 1) + ' (Row ' + sheetRow + ')');
 
     const attnPct = getAttnPct(r, 'attn % ytd');
     const unexcused = getNum(r, 'unexcused absences');
@@ -267,6 +262,16 @@ function getLiveDashboardData(requestedTabName) {
     const ixlEval = evaluateGrowthToTarget_(
       boyIxl, moyIxl, 'IXL', grade, IXL_GOALS[grade] || null, settings.IXL_NEAR_BENCHMARK_PTS
     );
+
+    // Anonymous school/grade counts cover every student, so they are tallied before the access check
+    const visible = canAccessStudent_(userInfo, grade, homeroom);
+    tallyComparison_(comparison, grade, { DIBELS: dibelsEval, IXL: ixlEval }, visible);
+
+    if (!visible) continue;
+    if (grade !== 'Unassigned') gradedStudentCount++;
+
+    const studentKey = rawId || ('ROW-' + sheetRow);
+    const displayName = rawName || ('Student #' + (students.length + 1) + ' (Row ' + sheetRow + ')');
 
     // Optional dedicated Math columns (falls back to IXL Diagnostic if no separate Math column exists)
     const boyMathScore = getNum(r, 'boy math score');
@@ -335,6 +340,7 @@ function getLiveDashboardData(requestedTabName) {
     asOfDate: todayIso,
     hasGradesPopulated: gradedStudentCount > 0,
     students: students,
+    comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE),
     demographics: demographics
   };
 }
@@ -343,11 +349,22 @@ function getLiveDashboardData(requestedTabName) {
    BENCHMARK STATUS & GROWTH-TO-TARGET ENGINE
    ========================================================================== */
 
+/**
+ * Normalizes common grade spellings ("Grade K", "Kindergarten", "01", "1st", "First Grade") to
+ * the keys used by the goal tables: PK, K, 1-12. Unrecognized text is returned as typed.
+ */
 function normalizeGrade_(g) {
-  const s = String(g || '').trim().toUpperCase();
+  const s = String(g || '').trim().toUpperCase()
+    .replace(/^(?:GRADE|GR\.?|G(?=\d))\s*/, '')
+    .replace(/\s*GRADE$/, '')
+    .trim();
   if (!s) return 'Unassigned';
-  if (s === '0' || s === 'KG' || s === 'KINDER' || s === 'KINDERGARTEN') return 'K';
-  return s.replace(/^GRADE\s+/i, '');
+  if (/^(?:PK|PRE-?\s?K(?:INDERGARTEN)?)$/.test(s)) return 'PK';
+  if (/^(?:K|KG|KDG|KINDER|KINDERGARTEN)$/.test(s)) return 'K';
+  const num = s.match(/^(\d{1,2})(?:\.0+)?(?:ST|ND|RD|TH)?$/);
+  if (num) return Number(num[1]) === 0 ? 'K' : String(Number(num[1]));
+  const word = ['FIRST', 'SECOND', 'THIRD', 'FOURTH', 'FIFTH', 'SIXTH', 'SEVENTH', 'EIGHTH'].indexOf(s);
+  return word !== -1 ? String(word + 1) : s;
 }
 
 function parseDibels_(rawLevel, score, grade, win) {
@@ -364,6 +381,10 @@ function parseDibels_(rawLevel, score, grade, win) {
   }
 
   const normLow = clean.toLowerCase();
+  if ((!clean || normLow === '--') && validScore !== null) {
+    // Score present but no level label or grade goals to rate it against: keep the score, leave the level unrated
+    return { rawLevel: 'Missing', specTier: 'Missing', exactRank: null, specRank: null, atBenchmark: null, score: validScore, hasScore: false, hasNumericScore: true };
+  }
   if (!clean || normLow === '--' || normLow === 'incomplete' || normLow === 'missing') {
     return { rawLevel: 'Missing', specTier: 'Missing', exactRank: null, specRank: null, atBenchmark: null, score: null, hasScore: false, hasNumericScore: false };
   }
@@ -396,6 +417,10 @@ function parseIxl_(rawLevel, score, grade, win) {
   }
 
   const normLow = clean.toLowerCase();
+  if ((!clean || normLow === '--') && validScore !== null) {
+    // Score present but no level label or grade goals to rate it against: keep the score, leave the level unrated
+    return { rawLevel: 'Missing', specTier: 'Missing', exactRank: null, specRank: null, atBenchmark: null, score: validScore, hasScore: false, hasNumericScore: true };
+  }
   if (!clean || normLow === '--' || normLow === 'incomplete' || normLow === 'missing') {
     return { rawLevel: 'Missing', specTier: 'Missing', exactRank: null, specRank: null, atBenchmark: null, score: null, hasScore: false, hasNumericScore: false };
   }
@@ -414,6 +439,11 @@ function parseIxl_(rawLevel, score, grade, win) {
   return { rawLevel: clean, specTier: clean, exactRank: null, specRank: null, atBenchmark: null, score: validScore, hasScore: validScore !== null, hasNumericScore: validScore !== null };
 }
 
+/** Points of leeway around the expected rise that still count as growing on pace. */
+function paceTolerance_(expectedMoyRise) {
+  return Math.max(4, Math.round(expectedMoyRise * 0.15));
+}
+
 function classifyGrowthPace_(scoreDelta, expectedMoyRise, exactShift, type) {
   if (scoreDelta === null || !Number.isFinite(scoreDelta)) {
     return { id: 'INCOMPLETE', label: 'Incomplete BOY/MOY Score' };
@@ -422,7 +452,7 @@ function classifyGrowthPace_(scoreDelta, expectedMoyRise, exactShift, type) {
     return { id: 'NONE_BACKWARD', label: 'Not growing or going backwards' };
   }
   if (expectedMoyRise !== null && expectedMoyRise > 0) {
-    const tol = Math.max(4, Math.round(expectedMoyRise * 0.15));
+    const tol = paceTolerance_(expectedMoyRise);
     if (scoreDelta >= expectedMoyRise + tol) return { id: 'FASTER', label: 'Growing faster than expected' };
     if (scoreDelta >= expectedMoyRise - tol) return { id: 'ADEQUATE', label: 'Growing adequately' };
     return { id: 'LAGGING', label: 'Growing but not fast enough' };
@@ -487,7 +517,7 @@ function evaluateGrowthToTarget_(boy, moy, type, grade, gradeGoals, nearPtsThres
   let growthStrong = null;
   if (boy.hasScore && moy.hasScore && moy.atBenchmark !== null) {
     if (moy.atBenchmark) {
-      const heldPace = (expectedMoyRise !== null && scoreDelta !== null) ? (scoreDelta >= expectedMoyRise * 0.85 || moy.exactRank === 4) : (exactShift !== null && exactShift >= 0);
+      const heldPace = (expectedMoyRise !== null && scoreDelta !== null) ? (scoreDelta >= expectedMoyRise - paceTolerance_(expectedMoyRise) || moy.exactRank === 4) : (exactShift !== null && exactShift >= 0);
       quadrant = heldPace ? 'Extend' : 'Coasting';
       growthStrong = heldPace;
     } else {
@@ -519,12 +549,36 @@ function evaluateGrowthToTarget_(boy, moy, type, grade, gradeGoals, nearPtsThres
    OPTIONAL ROLE FILTERING & PRIVACY SUPPRESSION
    ========================================================================== */
 
+/**
+ * True only when the signed-in user can edit the spreadsheet itself. getEditors() throws for
+ * accounts without edit access, which is treated as "not an editor".
+ */
+function isSpreadsheetEditor_(ss, email) {
+  if (!email) return false;
+  try {
+    const editors = ss.getEditors().map(function(u) { return String(u.getEmail() || '').trim().toLowerCase(); });
+    if (editors.indexOf(email) !== -1) return true;
+    // Editors through a group or shared drive may not be listed individually. If the script is running
+    // as this user, getEditors() succeeding already proves they have edit access.
+    return String(Session.getEffectiveUser().getEmail() || '').trim().toLowerCase() === email;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Roles come from the 'Staff' tab (email | role | grade | homeroom). Until that tab lists someone,
+ * only people who can edit the spreadsheet get in (as admin); everyone else is refused.
+ */
 function resolveUserRole_(ss) {
   const email = String(Session.getActiveUser().getEmail() || '').trim().toLowerCase();
   const staffSheet = ss.getSheetByName('Staff');
 
   if (!staffSheet || staffSheet.getLastRow() < 2) {
-    return { authorized: true, email: email || 'Spreadsheet Viewer', role: 'admin', defaultView: 'CORE_CHECK', canSeeDemographics: true, allowedGrades: [], allowedHomerooms: [] };
+    if (!isSpreadsheetEditor_(ss, email)) {
+      return { authorized: false, reason: 'Staff access is not set up yet. Ask the spreadsheet owner to add a "Staff" tab with email, role, grade and homeroom columns, and list you on it.' };
+    }
+    return { authorized: true, email: email, role: 'admin', defaultView: 'CORE_CHECK', canSeeDemographics: true, allowedGrades: [], allowedHomerooms: [] };
   }
   if (!email) return { authorized: false, reason: 'Please sign in with your school Google account.' };
 
@@ -559,6 +613,59 @@ function canAccessStudent_(userInfo, grade, homeroom) {
   if (userInfo.role === 'grade team') return userInfo.allowedGrades.indexOf(grade) !== -1;
   if (userInfo.role === 'teacher') return userInfo.allowedHomerooms.indexOf(homeroom) !== -1;
   return false;
+}
+
+/**
+ * Adds one student to the anonymous whole-school and grade counts used on teacher packets.
+ * Field names match summarizeScope() in Index.html.
+ */
+function tallyComparison_(comparison, grade, assessments, visible) {
+  Object.keys(comparison).forEach(function(subj) {
+    const c = comparison[subj];
+    const a = assessments[subj];
+    if (!c.school) c.school = newScopeStats_();
+    if (!c.grades[grade]) c.grades[grade] = newScopeStats_();
+    [c.school, c.grades[grade]].forEach(function(t) {
+      t.n++;
+      if (visible) t.visible++;
+      const key = a.boyLevel + '|' + a.moyLevel;
+      t.pairs[key] = (t.pairs[key] || 0) + 1;
+      if (a.moyHasScore) { t.moyTested++; if (a.moyAtBenchmark) t.moyAt++; }
+      if (a.boyHasScore && a.moyHasScore) {
+        t.both++;
+        if (a.boyAtBenchmark) { t.holdDenom++; if (a.moyAtBenchmark) t.held++; }
+      }
+      if (a.nearBenchmark) t.near++;
+    });
+  });
+}
+
+function newScopeStats_() {
+  return { n: 0, visible: 0, pairs: {}, moyTested: 0, moyAt: 0, both: 0, holdDenom: 0, held: 0, near: 0 };
+}
+
+/**
+ * For non-admins, hides a scope when it adds only a few students beyond the ones they can already see,
+ * because subtracting their own class would reveal those students' results.
+ */
+function finalizeComparison_(comparison, userInfo, minSize) {
+  function clean(t) {
+    if (!t) return null;
+    const others = t.n - t.visible;
+    if (userInfo.role !== 'admin' && others > 0 && others < minSize) return { suppressed: true };
+    delete t.visible;
+    return t;
+  }
+  Object.keys(comparison).forEach(function(subj) {
+    const c = comparison[subj];
+    c.school = clean(c.school);
+    Object.keys(c.grades).forEach(function(g) {
+      // Non-admins only need the grades they have students in
+      if (userInfo.role !== 'admin' && c.grades[g].visible === 0) delete c.grades[g];
+      else c.grades[g] = clean(c.grades[g]);
+    });
+  });
+  return comparison;
 }
 
 function buildSuppressedDemographics_(students, minSize) {

@@ -1139,7 +1139,7 @@
     parentShowNotesBox: true,
     // Tutoring Groups settings
     tutoringSortMode: 'COMPOSITE', // 'COMPOSITE' | 'DIBELS_FIRST' | 'MATH_FIRST'
-    tutoringMaxGroups: 7,          // Up to 7 ability-relative tutoring groups (1..7)
+    tutoringMaxGroups: 7,          // Up to 7 need-based tutoring groups (1..7)
     // Teacher Homeroom Packet Printing settings
     printGrade: '',
     printPreviewHr: '',
@@ -1166,7 +1166,7 @@
       id: 'ADEQUATE',
       label: 'Growing adequately',
       shortLabel: 'Growing Adequately',
-      desc: 'Growing along the lines of DIBELS or IXL predicted growth (85%\u2013114% of expected BOY\u2192MOY rise)',
+      desc: 'Growing along the lines of DIBELS or IXL predicted growth (85%\u2013114% of expected BOY\u2192MOY rise). Students below target need more than this to catch up.',
       color: '#15803d',
       bg: '#f0fdf4',
       border: '#86efac',
@@ -1200,6 +1200,11 @@
     return String(s === null || s === undefined ? '' : s)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /** Quotes a value as a JavaScript string that is safe inside a double-quoted inline handler attribute. */
+  function jsArg(v) {
+    return esc(JSON.stringify(String(v === null || v === undefined ? '' : v)));
   }
 
   function isFinNum(v) {
@@ -1586,9 +1591,11 @@
       }
       if (changePlan) {
         if (a.hasTargets && toFinNum(a.expectedMoyRise) !== null && toFinNum(a.scoreDelta) !== null) {
-          reasons.push('Gained ' + (a.scoreDelta >= 0 ? '+' : '') + a.scoreDelta + ' vs +' + a.expectedMoyRise + ' expected rise');
+          const onPace = getPaceGroupId(a, subj) === 'ADEQUATE';
+          reasons.push('Gained ' + (a.scoreDelta >= 0 ? '+' : '') + a.scoreDelta + ' vs +' + a.expectedMoyRise + ' expected rise' +
+            (onPace ? ' (on pace, but gap to goal not closing)' : ''));
         } else {
-          reasons.push('Below benchmark with lagging growth');
+          reasons.push('Below benchmark and gap not closing');
         }
       }
       if (chronic) reasons.push(s.attendance.attnPct + '% attn (' + s.attendance.totalAbs + 'd absent)');
@@ -1982,7 +1989,7 @@
     const chips = [
       { id: 'ALL', label: 'All Flagged' },
       { id: 'NEAR', label: '\u2605 Near MOY Target (1\u201310 pts)' },
-      { id: 'CHANGE', label: 'Lagging Below Target' },
+      { id: 'CHANGE', label: 'Below Target, Gap Not Closing' },
       { id: 'SLIPPED', label: 'Slipped Tier' },
       { id: 'CHRONIC', label: 'Chronic Absence' }
     ].map(function(c) {
@@ -1999,7 +2006,7 @@
       return true;
     });
 
-    const cards = visible.slice(0, 150).map(function(it) {
+    const cards = visible.map(function(it) {
       const s = it.s;
       const a = it.a;
       const dNum = toFinNum(a.scoreDelta);
@@ -2059,7 +2066,7 @@
     return '<div class="card">' +
       '<div class="card-header"><div>' +
         '<h2 class="card-title">Monday List Priority Watchlist (' + esc(subj) + ')</h2>' +
-        '<p class="card-subtitle">Read-only priority summary ordered by total risk flags &rarr; lagging below target &rarr; slipped tier &rarr; near benchmark (1\u201310 pts) &rarr; chronic absence.</p>' +
+        '<p class="card-subtitle">Read-only priority summary ordered by total risk flags &rarr; below target with gap not closing &rarr; slipped tier &rarr; near benchmark (1\u201310 pts) &rarr; chronic absence.</p>' +
       '</div>' +
       '<button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print Watchlist</button></div>' +
       '<div class="chip-bar no-print">' + chips + '</div>' +
@@ -2311,7 +2318,7 @@
     '<div class="card">' +
       '<div class="card-header"><h3 class="card-title">' + (STATE.quadFilter === 'ALL' ? 'Plotted Students &amp; Target Gaps' : ('Quadrant Cohort: ' + esc(STATE.quadFilter))) + ' (' + filteredRoster.length + ')</h3>' +
       (STATE.quadFilter !== 'ALL' ? '<button class="btn no-print" onclick="STATE.quadFilter=\'ALL\';render();">Show All</button>' : '') + '</div>' +
-      renderCleanStudentTable(filteredRoster.slice(0, 120)) +
+      renderCleanStudentTable(filteredRoster) +
     '</div>';
   }
 
@@ -2460,42 +2467,32 @@
     return 'TARGETED_BOOST';
   }
 
-  function getTutoringScoreRank(s) {
-    const d = s.assessments.DIBELS;
-    const dScore = toFinNum(d.moyScore);
-    const dDiff = toFinNum(d.moyTargetDiff);
-    // Raw/cross-grade skill ability anchors (preserves similar skill level across grades)
-    const dSkill = dScore !== null ? dScore : (dDiff !== null ? 380 + dDiff : null);
-
-    const mScore = getStudentMathScore(s);
-    const mDiff = getStudentMathDiff(s);
-    const mSkill = mScore !== null ? mScore : (mDiff !== null ? 210 + mDiff : null);
-
-    // Normalize onto a shared 0–100 skill scale so DIBELS (~250–500) and Math/IXL (~0–900) blend fairly
-    const dNorm = dSkill !== null ? Math.max(0, Math.min(100, ((dSkill - 250) / 250) * 100)) : null;
-    const mNorm = mSkill !== null ? Math.max(0, Math.min(100, (mSkill / 900) * 100)) : null;
-
-    let ability = null;
-    if (STATE.tutoringSortMode === 'DIBELS_FIRST') {
-      ability = dNorm !== null ? dNorm : mNorm;
-    } else if (STATE.tutoringSortMode === 'MATH_FIRST') {
-      ability = mNorm !== null ? mNorm : dNorm;
-    } else if (dNorm !== null && mNorm !== null) {
-      ability = (dNorm + mNorm) / 2;
-    } else {
-      ability = dNorm !== null ? dNorm : mNorm;
-    }
-
-    return {
-      ability: ability,
-      dSkill: dSkill !== null ? dSkill : -9999,
-      mSkill: mSkill !== null ? mSkill : -9999,
-      primary: ability !== null ? ability : -9999,
-      secondary: dNorm !== null && mNorm !== null ? Math.min(dNorm, mNorm) : -9999
-    };
+  /**
+   * Distance from the student's own grade-level MOY goal, in school years of expected growth
+   * (0 = at goal, -0.5 = half a year below). DIBELS scores are scaled separately for each grade, so
+   * raw scores can't be compared across grades. This unit also lets DIBELS and Math be averaged.
+   */
+  function goalGapYears(obj) {
+    const diff = obj ? toFinNum(obj.moyTargetDiff) : null;
+    const rise = obj ? toFinNum(obj.expectedAnnualRise) : null;
+    return diff !== null && rise !== null && rise > 0 ? diff / rise : null;
   }
 
-  function buildAbilityTutoringGroups(tutStudents, maxGroups) {
+  function getTutoringGap(s) {
+    const d = goalGapYears(s.assessments.DIBELS);
+    const mathGap = goalGapYears(s.assessments.MATH);
+    const m = mathGap !== null ? mathGap : goalGapYears(s.assessments.IXL);
+    if (STATE.tutoringSortMode === 'DIBELS_FIRST') return d !== null ? d : m;
+    if (STATE.tutoringSortMode === 'MATH_FIRST') return m !== null ? m : d;
+    if (d !== null && m !== null) return (d + m) / 2;
+    return d !== null ? d : m;
+  }
+
+  function fmtSigned(n) {
+    return (n > 0 ? '+' : '') + n;
+  }
+
+  function buildTutoringGroups(tutStudents, maxGroups) {
     const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
     const palette = [
       { color: '#b91c1c', pillCls: 't-inten' },
@@ -2511,20 +2508,14 @@
     const pending = [];
 
     tutStudents.forEach(function(s) {
-      const rank = getTutoringScoreRank(s);
-      if (rank.ability === null) {
-        pending.push({ s: s, rank: rank });
-      } else {
-        scored.push({ s: s, rank: rank });
-      }
+      const gap = getTutoringGap(s);
+      if (gap === null) pending.push({ s: s });
+      else scored.push({ s: s, gap: gap });
     });
 
-    // Sort strictly by relative skill ability (lowest skill -> highest skill) across all grades
+    // Furthest below their own grade's goal first
     scored.sort(function(a, b) {
-      if (a.rank.ability !== b.rank.ability) return a.rank.ability - b.rank.ability;
-      if (a.rank.dSkill !== b.rank.dSkill) return a.rank.dSkill - b.rank.dSkill;
-      if (a.rank.mSkill !== b.rank.mSkill) return a.rank.mSkill - b.rank.mSkill;
-      return a.s.name.localeCompare(b.s.name);
+      return a.gap !== b.gap ? a.gap - b.gap : a.s.name.localeCompare(b.s.name);
     });
 
     pending.sort(function(a, b) { return a.s.name.localeCompare(b.s.name); });
@@ -2541,8 +2532,8 @@
         const slice = scored.slice(cursor, cursor + size);
         cursor += size;
 
-        const dVals = slice.map(function(x) { return toFinNum(x.s.assessments.DIBELS.moyScore); }).filter(function(v) { return v !== null; });
-        const mVals = slice.map(function(x) { return getStudentMathScore(x.s); }).filter(function(v) { return v !== null; });
+        const dVals = slice.map(function(x) { return toFinNum(x.s.assessments.DIBELS.moyTargetDiff); }).filter(function(v) { return v !== null; });
+        const mVals = slice.map(function(x) { return getStudentMathDiff(x.s); }).filter(function(v) { return v !== null; });
         const dMin = dVals.length ? Math.min.apply(null, dVals) : null;
         const dMax = dVals.length ? Math.max.apply(null, dVals) : null;
         const mMin = mVals.length ? Math.min.apply(null, mVals) : null;
@@ -2554,13 +2545,13 @@
         const pal = palette[palIdx];
 
         const rangeParts = [];
-        if (dMin !== null) rangeParts.push('DIBELS ' + (dMin === dMax ? dMin : (dMin + '\u2013' + dMax)));
-        if (mMin !== null) rangeParts.push('Math ' + (mMin === mMax ? mMin : (mMin + '\u2013' + mMax)));
+        if (dMin !== null) rangeParts.push('DIBELS ' + (dMin === dMax ? fmtSigned(dMin) : (fmtSigned(dMin) + ' to ' + fmtSigned(dMax))));
+        if (mMin !== null) rangeParts.push('Math ' + (mMin === mMax ? fmtSigned(mMin) : (fmtSigned(mMin) + ' to ' + fmtSigned(mMax))));
 
         groups.push({
-          id: 'ABILITY_' + (g + 1),
-          title: 'Group ' + (g + 1) + (g === 0 ? ' (Lowest Skill)' : (g === groupCount - 1 ? ' (Highest Skill)' : '')),
-          desc: rangeParts.length ? ('Cross-grade skill band: ' + rangeParts.join(' \u2022 ')) : 'Cross-grade ability cohort',
+          id: 'NEED_' + (g + 1),
+          title: 'Group ' + (g + 1) + (groupCount === 1 ? '' : (g === 0 ? ' (Greatest Need)' : (g === groupCount - 1 ? ' (Least Need)' : ''))),
+          desc: rangeParts.length ? ('Points vs. own grade\'s MOY goal: ' + rangeParts.join(' \u2022 ')) : '',
           color: pal.color,
           pillCls: pal.pillCls,
           members: slice.map(function(x) { return x.s; })
@@ -2572,7 +2563,7 @@
       groups.push({
         id: 'PENDING',
         title: 'Incomplete / Pending Scores',
-        desc: 'Enrolled in tutoring with no MOY DIBELS or Math score yet',
+        desc: 'No MOY score yet, or no K\u20138 grade to compare it with',
         color: '#64748b',
         pillCls: 't-miss',
         members: pending.map(function(x) { return x.s; })
@@ -2584,7 +2575,7 @@
 
   function renderTutoringGroups() {
     const tutStudents = FILTERED.filter(function(s) { return s.tutoring === true; });
-    const groups = buildAbilityTutoringGroups(tutStudents, STATE.tutoringMaxGroups);
+    const groups = buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups);
     const groupLookup = {};
     groups.forEach(function(g) {
       g.members.forEach(function(s) { groupLookup[s.sheetRow] = g; });
@@ -2596,6 +2587,8 @@
         const d = s.assessments.DIBELS;
         const dScore = toFinNum(d.moyScore);
         const mScore = getStudentMathScore(s);
+        const dDiff = toFinNum(d.moyTargetDiff);
+        const mDiff = getStudentMathDiff(s);
 
         return '<div class="pace-stu-row" onclick="openDrawer(' + s.sheetRow + ')">' +
           '<div style="min-width:0;">' +
@@ -2603,8 +2596,8 @@
             '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + ' \u2022 Attn ' + esc(fmtAttn(s.attendance.attnPct)) + '</div>' +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
-            '<div>DIBELS: <strong>' + (dScore !== null ? dScore : '—') + '</strong></div>' +
-            '<div>Math: <strong>' + (mScore !== null ? mScore : '—') + '</strong></div>' +
+            '<div>DIBELS: <strong>' + (dScore !== null ? dScore : '—') + '</strong>' + (dDiff !== null ? ' (' + fmtSigned(dDiff) + ')' : '') + '</div>' +
+            '<div>Math: <strong>' + (mScore !== null ? mScore : '—') + '</strong>' + (mDiff !== null ? ' (' + fmtSigned(mDiff) + ')' : '') + '</div>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -2623,13 +2616,8 @@
       '</div>';
     }).join('');
 
-    const sortedAllTutoring = tutStudents.slice().sort(function(a, b) {
-      const ra = getTutoringScoreRank(a);
-      const rb = getTutoringScoreRank(b);
-      if (ra.primary !== rb.primary) return ra.primary - rb.primary;
-      if (ra.secondary !== rb.secondary) return ra.secondary - rb.secondary;
-      return a.name.localeCompare(b.name);
-    });
+    const sortedAllTutoring = [];
+    groups.forEach(function(g) { sortedAllTutoring.push.apply(sortedAllTutoring, g.members); });
 
     const tableRows = sortedAllTutoring.map(function(s, idx) {
       const d = s.assessments.DIBELS;
@@ -2654,13 +2642,13 @@
     return '<div class="card">' +
       '<div class="card-header">' +
         '<div>' +
-          '<h2 class="card-title">Tutoring Groups (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' ability cohort' + (groups.length === 1 ? '' : 's') + ')</h2>' +
-          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). Partitioned into up to 7 cohorts by relative DIBELS &amp; Math skill level across grade levels.</p>' +
+          '<h2 class="card-title">Tutoring Groups (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' need-based group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
+          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). Split into up to 7 groups by how far each student is from their own grade\'s MOY goals. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;" class="no-print">' +
           '<select class="select-pill" aria-label="Number of Tutoring Groups" onchange="STATE.tutoringMaxGroups=Number(this.value);render();">' + groupCountOpts + '</select>' +
           '<div class="seg-control">' +
-            '<button class="seg-btn' + (STATE.tutoringSortMode === 'COMPOSITE' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'COMPOSITE\';render();">Ability: Combined</button>' +
+            '<button class="seg-btn' + (STATE.tutoringSortMode === 'COMPOSITE' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'COMPOSITE\';render();">Combined</button>' +
             '<button class="seg-btn' + (STATE.tutoringSortMode === 'DIBELS_FIRST' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'DIBELS_FIRST\';render();">DIBELS First</button>' +
             '<button class="seg-btn' + (STATE.tutoringSortMode === 'MATH_FIRST' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'MATH_FIRST\';render();">Math First</button>' +
           '</div>' +
@@ -2672,7 +2660,7 @@
     '<div class="pace-board" style="margin-bottom:16px;">' + colsHtml + '</div>' +
 
     '<div class="card">' +
-      '<div class="card-header"><h3 class="card-title">Ability-Ranked Tutoring Roster (' + sortedAllTutoring.length + ')</h3></div>' +
+      '<div class="card-header"><h3 class="card-title">Tutoring Roster by Need (' + sortedAllTutoring.length + ')</h3></div>' +
       '<div style="overflow-x:auto;"><table class="clean-table"><thead><tr>' +
         '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th><th>MOY DIBELS</th><th>MOY Math</th><th>Attn</th>' +
       '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
@@ -2700,8 +2688,8 @@
     const mosaicDefs = [
       { key: 'SR', title: 'Strong Target Growth + Regular Attendance', sub: '>90% YTD attendance \u2022 Meeting or outpacing target growth', color: '#16a34a', bg: '#f0fdf4' },
       { key: 'SC', title: 'Strong Target Growth + Chronic Absence', sub: '\u226490% YTD attendance \u2022 Growing well despite absences', color: '#0284c7', bg: '#f0f9ff' },
-      { key: 'WR', title: 'Lagging Growth + Regular Attendance', sub: '>90% YTD attendance \u2022 Present in class, needs instructional focus', color: '#d97706', bg: '#fffbeb' },
-      { key: 'WC', title: 'Lagging Growth + Chronic Absence', sub: '\u226490% YTD attendance \u2022 Missed instructional time impacting growth', color: '#dc2626', bg: '#fef2f2' }
+      { key: 'WR', title: 'Growth Short of Need + Regular Attendance', sub: '>90% YTD attendance \u2022 Present in class, needs instructional focus', color: '#d97706', bg: '#fffbeb' },
+      { key: 'WC', title: 'Growth Short of Need + Chronic Absence', sub: '\u226490% YTD attendance \u2022 Missed instructional time impacting growth', color: '#dc2626', bg: '#fef2f2' }
     ];
 
     const mosaicCards = mosaicDefs.map(function(m) {
@@ -2954,13 +2942,13 @@
             '<div>' +
               '<div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:var(--muted);">Fall (BOY)</div>' +
               '<div style="font-size:20px;font-weight:800;margin:2px 0;">' + (boyNum !== null ? boyNum : '—') + '</div>' +
-              '<div style="font-size:11px;font-weight:600;color:var(--text-2);">' + esc(parentFriendlyTier(obj.boyLevel)) + '</div>' +
+              '<div style="font-size:11px;font-weight:600;color:var(--text-2);">' + esc(boyNum !== null && obj.boyLevel === 'Missing' ? 'Goal Comparison Pending' : parentFriendlyTier(obj.boyLevel)) + '</div>' +
             '</div>' +
             deltaBadge +
             '<div style="text-align:right;">' +
               '<div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:var(--muted);">Winter (MOY)</div>' +
               '<div style="font-size:20px;font-weight:800;margin:2px 0;color:var(--brand-dark);">' + (moyNum !== null ? moyNum : '—') + '</div>' +
-              '<div style="font-size:11px;font-weight:700;color:' + (obj.moyAtBenchmark ? '#15803d' : '#b45309') + ';">' + esc(parentFriendlyTier(obj.moyLevel)) + '</div>' +
+              '<div style="font-size:11px;font-weight:700;color:' + (obj.moyAtBenchmark ? '#15803d' : '#b45309') + ';">' + esc(moyNum !== null && obj.moyLevel === 'Missing' ? 'Goal Comparison Pending' : parentFriendlyTier(obj.moyLevel)) + '</div>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -2984,6 +2972,8 @@
         line += esc(s.name) + ' is currently <strong>meeting or exceeding the mid-year grade-level goal</strong> (score of ' + moyNum + ')';
       } else if (obj.nearBenchmark && toFinNum(obj.moyTarget) !== null) {
         line += esc(s.name) + ' is <strong>very close to the mid-year grade-level goal</strong>—just ' + Math.abs(obj.moyTargetDiff) + ' points away from ' + obj.moyTarget;
+      } else if (obj.moyAtBenchmark === null) {
+        line += esc(s.name) + ' scored <strong>' + moyNum + '</strong> at mid-year';
       } else {
         line += esc(s.name) + ' scored <strong>' + moyNum + '</strong> at mid-year and is building skills toward the grade-level benchmark';
       }
@@ -3105,13 +3095,13 @@
     const hrCards = hrsInGrade.map(function(item) {
       const isAct = item.homeroom === STATE.printPreviewHr;
       return '<div class="hr-action-card' + (isAct ? ' active' : '') + '">' +
-        '<div style="cursor:pointer;min-width:0;flex:1;" onclick="STATE.printPreviewHr=\'' + esc(item.homeroom) + '\';render();">' +
+        '<div style="cursor:pointer;min-width:0;flex:1;" onclick="STATE.printPreviewHr=' + jsArg(item.homeroom) + ';render();">' +
           '<div style="font-weight:800;font-size:13px;color:var(--text);">Homeroom ' + esc(item.homeroom) + '</div>' +
           '<div style="font-size:11.5px;color:var(--muted);">' + item.count + ' student' + (item.count === 1 ? '' : 's') + (isAct ? ' \u2022 Previewing' : ' \u2022 Click to preview') + '</div>' +
         '</div>' +
         '<div style="display:flex;gap:5px;flex-shrink:0;">' +
-          '<button class="btn" style="height:28px;padding:0 8px;font-size:11.5px;" title="Download separate PDF for ' + esc(item.homeroom) + '" onclick="downloadSingleHomeroomPdf(\'' + esc(STATE.printGrade) + '\', \'' + esc(item.homeroom) + '\')">&#8681; PDF</button>' +
-          '<button class="btn" style="height:28px;padding:0 8px;font-size:11.5px;" title="Open browser Print / Save as PDF dialog for ' + esc(item.homeroom) + '" onclick="printSingleHomeroomNative(\'' + esc(STATE.printGrade) + '\', \'' + esc(item.homeroom) + '\')">&#128424;</button>' +
+          '<button class="btn" style="height:28px;padding:0 8px;font-size:11.5px;" title="Download separate PDF for ' + esc(item.homeroom) + '" onclick="downloadSingleHomeroomPdf(' + jsArg(STATE.printGrade) + ', ' + jsArg(item.homeroom) + ')">&#8681; PDF</button>' +
+          '<button class="btn" style="height:28px;padding:0 8px;font-size:11.5px;" title="Open browser Print / Save as PDF dialog for ' + esc(item.homeroom) + '" onclick="printSingleHomeroomNative(' + jsArg(STATE.printGrade) + ', ' + jsArg(item.homeroom) + ')">&#128424;</button>' +
         '</div>' +
       '</div>';
     }).join('');
@@ -3143,7 +3133,7 @@
             '&#8681; Download Separate PDFs for All ' + hrsInGrade.length + ' Homeroom' + (hrsInGrade.length === 1 ? '' : 's') + ' (Grade ' + esc(STATE.printGrade) + ')' +
           '</button>' +
           (STATE.printPreviewHr
-            ? '<button class="btn" onclick="printSingleHomeroomNative(\'' + esc(STATE.printGrade) + '\', \'' + esc(STATE.printPreviewHr) + '\')">&#128424; Print Previewed (' + esc(STATE.printPreviewHr) + ')</button>'
+            ? '<button class="btn" onclick="printSingleHomeroomNative(' + jsArg(STATE.printGrade) + ', ' + jsArg(STATE.printPreviewHr) + ')">&#128424; Print Previewed (' + esc(STATE.printPreviewHr) + ')</button>'
             : '') +
         '</div>' +
       '</div>' +
@@ -3180,8 +3170,31 @@
     '<div class="teacher-packets-preview">' + previewPagesHtml + '</div>';
   }
 
+  /** Anonymous counts for a group of students. Field names match tallyComparison_() in Code.gs. */
+  function summarizeScope(arr, subj) {
+    const hold = calcHolding(arr, subj);
+    const t = { n: arr.length, pairs: {}, moyTested: 0, moyAt: 0, both: arr.length - hold.missing, holdDenom: hold.denom, held: hold.held, near: 0 };
+    arr.forEach(function(s) {
+      const a = s.assessments[subj];
+      const key = a.boyLevel + '|' + a.moyLevel;
+      t.pairs[key] = (t.pairs[key] || 0) + 1;
+      if (a.moyHasScore) { t.moyTested++; if (a.moyAtBenchmark) t.moyAt++; }
+      if (a.nearBenchmark) t.near++;
+    });
+    return t;
+  }
+
+  /**
+   * Whole-school (grade = null) or grade counts. These come from the server because teachers only
+   * receive their own students; sample-data preview has no server, so it counts the loaded roster.
+   */
+  function getComparisonStats(subj, grade, loadedArr) {
+    if (!DATA.comparison) return summarizeScope(loadedArr, subj);
+    const c = DATA.comparison[subj];
+    return (grade === null ? c.school : c.grades[grade]) || { suppressed: true };
+  }
+
   function buildTeacherPacketPagesHtml(grade, homeroom, subjectsArr) {
-    const schoolStudents = DATA.students;
     const gradeStudents = DATA.students.filter(function(s) { return s.grade === grade; });
     const hrStudents = gradeStudents.filter(function(s) { return s.homeroom === homeroom; })
       .slice()
@@ -3189,7 +3202,12 @@
 
     let pages = '';
     subjectsArr.forEach(function(subj) {
-      pages += buildPacketPage1Comparison(grade, homeroom, subj, schoolStudents, gradeStudents, hrStudents);
+      pages += buildPacketPage1Comparison(
+        grade, homeroom, subj,
+        getComparisonStats(subj, null, DATA.students),
+        getComparisonStats(subj, grade, gradeStudents),
+        summarizeScope(hrStudents, subj)
+      );
       pages += buildPacketPage2GrowthMapAndList(grade, homeroom, subj, hrStudents);
       pages += buildPacketPage3GrowthGroups(grade, homeroom, subj, hrStudents);
     });
@@ -3227,7 +3245,7 @@
   /**
    * Packet Page 1: Benchmark Bar Graph & Movement Heatmap for Whole School, Grade Level, and Homeroom
    */
-  function buildPacketPage1Comparison(grade, homeroom, subj, schoolArr, gradeArr, hrArr) {
+  function buildPacketPage1Comparison(grade, homeroom, subj, schoolStats, gradeStats, hrStats) {
     const levels = subj === 'DIBELS'
       ? ['Well Below Benchmark', 'Below Benchmark', 'At Benchmark', 'Above Benchmark']
       : ['Far below grade', 'Below grade', 'On grade', 'Above grade'];
@@ -3238,19 +3256,31 @@
       ? ('Grade ' + esc(grade) + ' Core Goals: BOY ' + gGoals.BOY.core + ' \u2192 MOY ' + gGoals.MOY.core + ' \u2192 EOY ' + gGoals.EOY.core)
       : ('Grade ' + esc(grade));
 
-    function buildScopeSection(scopeTitle, arr, isHrHighlight) {
-      const hold = calcHolding(arr, subj);
-      const moyTested = arr.filter(function(s) { return s.assessments[subj].moyHasScore; });
-      const moyAt = moyTested.filter(function(s) { return s.assessments[subj].moyAtBenchmark; }).length;
-      const moyPct = moyTested.length ? Math.round((moyAt / moyTested.length) * 100) : 0;
-      const nearCnt = arr.filter(function(s) { return s.assessments[subj].nearBenchmark; }).length;
+    function buildScopeSection(scopeTitle, stats, isHrHighlight) {
+      if (stats.suppressed) {
+        return '<div class="pkt-scope-block"><div class="pkt-scope-head" style="margin-bottom:0;">' +
+          '<div style="font-weight:800;font-size:12px;color:#0f172a;">' + esc(scopeTitle) + '</div>' +
+          '<div style="font-size:10.5px;color:#64748b;">Hidden to protect privacy: too few students outside your class</div>' +
+        '</div></div>';
+      }
+      const holdPct = stats.holdDenom ? Math.round((stats.held / stats.holdDenom) * 100) : null;
+      const moyPct = stats.moyTested ? Math.round((stats.moyAt / stats.moyTested) * 100) : 0;
+
+      function pairCount(boyLvl, moyLvl) {
+        return stats.pairs[boyLvl + '|' + moyLvl] || 0;
+      }
+      function levelCount(key, lvl) {
+        return Object.keys(stats.pairs).reduce(function(sum, k) {
+          return sum + (k.split('|')[key === 'boyLevel' ? 0 : 1] === lvl ? stats.pairs[k] : 0);
+        }, 0);
+      }
 
       function buildMiniStackedBar(winLabel, key) {
-        const tested = arr.filter(function(s) { return levels.indexOf(s.assessments[subj][key]) !== -1; });
-        const tot = tested.length || 1;
+        const tested = levels.reduce(function(sum, lvl) { return sum + levelCount(key, lvl); }, 0);
+        const tot = tested || 1;
         const countsSummary = [];
         const segs = levels.map(function(lvl, idx) {
-          const c = tested.filter(function(s) { return s.assessments[subj][key] === lvl; }).length;
+          const c = levelCount(key, lvl);
           const pct = Math.round((c / tot) * 100);
           countsSummary.push('<span style="color:' + segColors[idx] + ';font-weight:700;white-space:nowrap;">' + esc(shortTier(lvl)) + ': ' + c + '</span>');
           if (c === 0) return '';
@@ -3262,16 +3292,13 @@
           '<div class="pkt-bar-row">' +
             '<div style="font-weight:800;font-size:10.5px;color:#334155;">' + esc(winLabel) + '</div>' +
             '<div class="pkt-bar-track">' + segs + '</div>' +
-            '<div style="font-size:9.5px;color:#64748b;text-align:right;">n=' + tested.length + '</div>' +
+            '<div style="font-size:9.5px;color:#64748b;text-align:right;">n=' + tested + '</div>' +
           '</div>' +
           '<div style="display:flex;justify-content:space-between;gap:4px;font-size:8.8px;padding-left:38px;">' + countsSummary.join('') + '</div>' +
         '</div>';
       }
 
-      const bothTested = arr.filter(function(s) {
-        const a = s.assessments[subj];
-        return a.boyHasScore && a.moyHasScore;
-      }).length || 1;
+      const bothTested = stats.both || 1;
 
       let hm = '<table class="pkt-hm-table"><thead><tr><th class="r-lbl">BOY \\ MOY &rarr;</th>';
       levels.forEach(function(l) { hm += '<th>' + esc(shortTier(l)) + '</th>'; });
@@ -3280,11 +3307,8 @@
       levels.concat(['Missing']).forEach(function(bLvl, rIdx) {
         hm += '<tr><th class="r-lbl">' + esc(shortTier(bLvl)) + '</th>';
         levels.forEach(function(mLvl, cIdx) {
-          const count = arr.filter(function(s) {
-            const a = s.assessments[subj];
-            return a.boyLevel === bLvl && a.moyLevel === mLvl;
-          }).length;
-          const pct = Math.round((count / (arr.length || 1)) * 100);
+          const count = pairCount(bLvl, mLvl);
+          const pct = Math.round((count / (stats.n || 1)) * 100);
           const alpha = count === 0 ? 0 : Math.min(0.86, 0.18 + (count / bothTested) * 2.0);
           let bg = '#f8fafc', fg = '#94a3b8', dirBadge = '';
           if (count > 0) {
@@ -3310,10 +3334,7 @@
             '<div style="font-weight:800;font-size:10.5px;">' + dirBadge + count + '</div>' +
             '<div style="font-size:8px;opacity:0.85;">' + (count > 0 ? pct + '%' : '—') + '</div></td>';
         });
-        const missCnt = arr.filter(function(s) {
-          const a = s.assessments[subj];
-          return a.boyLevel === bLvl && a.moyLevel === 'Missing';
-        }).length;
+        const missCnt = pairCount(bLvl, 'Missing');
         hm += '<td class="pkt-hm-cell" style="background:' + (missCnt ? '#e2e8f0' : '#f8fafc') + ';color:' + (missCnt ? '#334155' : '#94a3b8') + ';">' +
           '<div style="font-weight:800;font-size:10.5px;">' + missCnt + '</div>' +
           '<div style="font-size:8px;">miss</div></td></tr>';
@@ -3323,13 +3344,13 @@
       return '<div class="pkt-scope-block' + (isHrHighlight ? ' is-homeroom' : '') + '">' +
         '<div class="pkt-scope-head">' +
           '<div style="font-weight:800;font-size:12px;color:' + (isHrHighlight ? '#3730a3' : '#0f172a') + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
-            esc(scopeTitle) + ' <span style="font-weight:600;color:#64748b;font-size:11px;">(n = ' + arr.length + ')</span>' +
+            esc(scopeTitle) + ' <span style="font-weight:600;color:#64748b;font-size:11px;">(n = ' + stats.n + ')</span>' +
           '</div>' +
           '<div style="display:flex;gap:7px;font-size:10.5px;font-weight:700;white-space:nowrap;flex-shrink:0;">' +
-            '<span style="color:#15803d;">Met MOY Goal: ' + moyAt + '/' + moyTested.length + ' (' + moyPct + '%)</span>' +
+            '<span style="color:#15803d;">Met MOY Goal: ' + stats.moyAt + '/' + stats.moyTested + ' (' + moyPct + '%)</span>' +
             '<span style="color:#94a3b8;">\u2022</span>' +
-            '<span style="color:#0284c7;">Core Holding: ' + (hold.pct !== null ? (hold.held + '/' + hold.denom + ' (' + hold.pct + '%)') : 'n/a') + '</span>' +
-            (subj === 'DIBELS' ? ('<span style="color:#94a3b8;">\u2022</span><span style="color:#6d28d9;">Near Goal: ' + nearCnt + '</span>') : '') +
+            '<span style="color:#0284c7;">Core Holding: ' + (holdPct !== null ? (stats.held + '/' + stats.holdDenom + ' (' + holdPct + '%)') : 'n/a') + '</span>' +
+            (subj === 'DIBELS' ? ('<span style="color:#94a3b8;">\u2022</span><span style="color:#6d28d9;">Near Goal: ' + stats.near + '</span>') : '') +
           '</div>' +
         '</div>' +
         '<div class="pkt-scope-grid">' +
@@ -3354,7 +3375,7 @@
         'Section 1 of 3',
         'Grade ' + grade + ' \u2022 Homeroom ' + homeroom + ' — Benchmark & Movement Comparison',
         'Assessment: <strong>' + esc(subjTitle) + '</strong> \u2022 ' + esc(goalNote),
-        'Homeroom Roster: ' + hrArr.length
+        'Homeroom Roster: ' + hrStats.n
       ) +
 
       '<div style="display:flex;justify-content:space-between;align-items:center;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:4px 10px;margin-bottom:8px;font-size:10px;font-weight:700;">' +
@@ -3367,9 +3388,9 @@
         '</div>' +
       '</div>' +
 
-      buildScopeSection('1. Whole School Comparison', schoolArr, false) +
-      buildScopeSection('2. Grade ' + grade + ' Comparison', gradeArr, false) +
-      buildScopeSection('3. Homeroom ' + homeroom + ' (Your Class)', hrArr, true) +
+      buildScopeSection('1. Whole School Comparison', schoolStats, false) +
+      buildScopeSection('2. Grade ' + grade + ' Comparison', gradeStats, false) +
+      buildScopeSection('3. Homeroom ' + homeroom + ' (Your Class)', hrStats, true) +
     '</section>';
   }
 
@@ -4225,7 +4246,7 @@
 
       let quad = 'Change the plan', strong = false;
       if (m.at) {
-        strong = delta >= expRise * 0.85 || m.er === 4;
+        strong = delta >= expRise - tol || m.er === 4;
         quad = strong ? 'Extend' : 'Coasting';
       } else {
         strong = (m.er - b.er > 0) || (delta > expRise);

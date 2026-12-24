@@ -2972,8 +2972,24 @@
     return groups;
   }
 
+  /**
+   * Builds the tutoring groups for the current mode. Staffing caps the total, so students without a
+   * usable score take up one of the maxGroups slots instead of being added as an extra group.
+   */
   function buildTutoringGroups(tutStudents, maxGroups) {
-    if (getTutoringMode() === 'PHONICS') return buildPhonicsGroups(tutStudents, maxGroups);
+    const build = getTutoringMode() === 'PHONICS' ? buildPhonicsGroups : buildGoalGapGroups;
+    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
+    const groups = build(tutStudents, k);
+    if (groups.length <= k) return groups;
+    if (k > 1) return build(tutStudents, k - 1);
+    // One group only: everyone goes in it, with unscored students last
+    const only = groups[0], pending = groups[1];
+    only.members = only.members.concat(pending.members);
+    only.desc += (only.desc ? '. ' : '') + 'Includes ' + pending.members.length + ' without a usable score (listed last)';
+    return [only];
+  }
+
+  function buildGoalGapGroups(tutStudents, maxGroups) {
     const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
     const scored = [];
     const pending = [];
@@ -3118,7 +3134,7 @@
           '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). ' + (mode === 'PHONICS'
             ? 'Grouped by the CORE Phonics Survey skill each student needs next. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room.'
             : 'Split into up to 7 groups by how far each student is from their own grade\'s MOY goals.') +
-            ' Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
+            ' Never more than 7 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;" class="no-print">' +
           '<select class="select-pill" aria-label="Number of Tutoring Groups" onchange="STATE.tutoringMaxGroups=Number(this.value);render();">' + groupCountOpts + '</select>' +

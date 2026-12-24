@@ -179,7 +179,7 @@ function getLiveDashboardData(requestedTabName) {
 
   const colMap = {};
   dispVals[0].forEach(function(h, i) {
-    const clean = String(h || '').trim().toLowerCase();
+    const clean = String(h || '').trim().replace(/\s+/g, ' ').toLowerCase();
     if (clean && colMap[clean] === undefined) colMap[clean] = i;
   });
 
@@ -301,6 +301,8 @@ function getLiveDashboardData(requestedTabName) {
       homeroom: homeroom,
       tutoring: tutoring,
       tutoringRaw: tutoringRaw || '#N/A',
+      // CORE Phonics Survey as typed: section letter (or PASS) and score. Interpreted by parsePhonics() in Index.html
+      phonics: { section: getStr(r, 'cp moy s'), score: getStr(r, 'cp moy #') },
       mathScore: moyMathScore !== null ? moyMathScore : moyIxl.score,
       mathLevel: moyMathLevel || moyIxl.rawLevel,
       demographics: userInfo.canSeeDemographics ? {

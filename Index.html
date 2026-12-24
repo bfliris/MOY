@@ -1146,7 +1146,7 @@
     parentShowAttn: true,
     parentShowNotesBox: true,
     // Tutoring Groups settings
-    tutoringSortMode: 'COMPOSITE', // 'COMPOSITE' | 'DIBELS_FIRST' | 'MATH_FIRST'
+    tutoringSortMode: 'PHONICS', // 'PHONICS' (falls back to COMPOSITE when the tab has no phonics data) | 'COMPOSITE' | 'DIBELS_FIRST' | 'MATH_FIRST'
     tutoringMaxGroups: 7,          // Up to 7 need-based tutoring groups (1..7)
     // Teacher Homeroom Packet Printing settings
     printGrade: '',
@@ -2776,18 +2776,205 @@
     return (n > 0 ? '+' : '') + n;
   }
 
-  function buildTutoringGroups(tutStudents, maxGroups) {
-    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
-    const palette = [
-      { color: '#b91c1c', pillCls: 't-inten' },
-      { color: '#dc2626', pillCls: 't-inten' },
-      { color: '#b45309', pillCls: 't-strat' },
-      { color: '#d97706', pillCls: 't-strat' },
-      { color: '#4f46e5', pillCls: 't-near' },
-      { color: '#0284c7', pillCls: 't-above' },
-      { color: '#15803d', pillCls: 't-core' }
-    ];
+  const TUTORING_PALETTE = [
+    { color: '#b91c1c', pillCls: 't-inten' },
+    { color: '#dc2626', pillCls: 't-inten' },
+    { color: '#b45309', pillCls: 't-strat' },
+    { color: '#d97706', pillCls: 't-strat' },
+    { color: '#4f46e5', pillCls: 't-near' },
+    { color: '#0284c7', pillCls: 't-above' },
+    { color: '#15803d', pillCls: 't-core' }
+  ];
 
+  function tutoringPalette(g, groupCount) {
+    return TUTORING_PALETTE[groupCount === 1 ? 0 : Math.round((g / (groupCount - 1)) * (TUTORING_PALETTE.length - 1))];
+  }
+
+  /**
+   * CORE Phonics Survey sections in teaching order, with the record form's maximum and passing scores.
+   * Sections A-D pass only when every item is correct (83 of 83 in total), so they form one teaching band.
+   */
+  const PHONICS_SECTIONS = [
+    { id: 'A', band: 0, max: 26, pass: 26 },
+    { id: 'B', band: 0, max: 26, pass: 26 },
+    { id: 'C', band: 0, max: 21, pass: 21 },
+    { id: 'D', band: 0, max: 10, pass: 10 },
+    { id: 'E', band: 1, max: 15, pass: 13 },
+    { id: 'F', band: 2, max: 15, pass: 13 },
+    { id: 'G', band: 3, max: 15, pass: 13 },
+    { id: 'H', band: 4, max: 15, pass: 13 },
+    { id: 'I', band: 5, max: 15, pass: 13 },
+    { id: 'J', band: 6, max: 15, pass: 13 },
+    { id: 'K', band: 7, max: 15, pass: 13 },
+    { id: 'L', band: 8, max: 24, pass: 21 }
+  ];
+  const PHONICS_BANDS = [
+    { id: 'A\u2013D', label: 'Letter names and sounds' },
+    { id: 'E', label: 'Short vowels in CVC words' },
+    { id: 'F', label: 'Consonant blends with short vowels' },
+    { id: 'G', label: 'Short vowels, digraphs, and -tch' },
+    { id: 'H', label: 'R-controlled vowels' },
+    { id: 'I', label: 'Long vowel spellings' },
+    { id: 'J', label: 'Variant vowels' },
+    { id: 'K', label: 'Low frequency vowel and consonant spellings' },
+    { id: 'L', label: 'Multisyllabic words' }
+  ];
+  const PHONICS_PASS_BAND = PHONICS_BANDS.length;
+
+  /**
+   * Interprets the "CP MOY S" (section) and "CP MOY #" (score) cells.
+   * status: 'NEEDS' (band = skill to teach next) | 'PASS' | 'NONE' (no survey) | 'CHECK' (entry not understood).
+   * A score that meets the section's passing mark moves the student on to the next section.
+   */
+  function parsePhonics(s) {
+    const raw = s.phonics || {};
+    const sec = String(raw.section || '').trim().toUpperCase().replace(/^(?:SECTION|PART|SKILL)\s+/, '');
+    const num = String(raw.score || '').trim().toUpperCase();
+    const isBlank = function(v) { return !v || /^(?:-+|\u2014|#.*|N\/?A|MISSING|INCOMPLETE)$/.test(v); };
+    const isPass = function(v) { return /^PASS(?:ED)?$/.test(v); };
+    const rawText = [raw.section, raw.score].filter(function(v) { return !isBlank(String(v || '').trim().toUpperCase()); }).join(' ');
+    const check = { status: 'CHECK', band: null, score: null, text: 'Check entry: ' + rawText };
+
+    if (isBlank(sec) && isBlank(num)) return { status: 'NONE', band: null, score: null, text: '\u2014' };
+    const passed = { status: 'PASS', band: PHONICS_PASS_BAND, score: null, text: 'PASS' };
+    if (isPass(sec) || (isBlank(sec) && isPass(num))) return passed;
+
+    // "E", "E. Short vowels" or the combined "A-D"
+    let idx, def;
+    if (/^A\s*[-\u2013\u2014]?\s*D$/.test(sec)) {
+      idx = 3;
+      def = { id: 'A\u2013D', band: 0, max: 83, pass: 83 };
+    } else {
+      const m = sec.match(/^([A-L])(?:[\s.:)\-\u2013\u2014]+.{3,})?[.:)]?$/);
+      if (!m) return check;
+      idx = PHONICS_SECTIONS.findIndex(function(x) { return x.id === m[1]; });
+      def = PHONICS_SECTIONS[idx];
+    }
+
+    let score = null, met = isPass(num);
+    if (!met && !isBlank(num)) {
+      const n = num.match(/^(\d+(?:\.\d+)?)(?:\s*\/\s*(\d+))?$/); // "12" or "12/15"
+      if (!n || Number(n[1]) > def.max || (n[2] && Number(n[2]) !== def.max)) return check;
+      score = Number(n[1]);
+      met = score >= def.pass;
+    }
+
+    const text = def.id + (score !== null ? ' ' + score + '/' + def.max : '');
+    if (!met) return { status: 'NEEDS', band: def.band, score: score, text: text };
+    const next = PHONICS_SECTIONS[idx + 1];
+    if (!next) return passed;
+    return { status: 'NEEDS', band: next.band, score: null, text: text + ' met \u2192 ' + next.id };
+  }
+
+  function phonicsNextSkill(s) {
+    const p = parsePhonics(s);
+    if (p.status === 'NEEDS') return PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label;
+    return p.status === 'PASS' ? 'Passed' : (p.status === 'CHECK' ? 'Check entry' : '');
+  }
+
+  function hasPhonicsData() {
+    return DATA.students.some(function(s) { return parsePhonics(s).status !== 'NONE'; });
+  }
+
+  function getTutoringMode() {
+    return STATE.tutoringSortMode === 'PHONICS' && !hasPhonicsData() ? 'COMPOSITE' : STATE.tutoringSortMode;
+  }
+
+  /**
+   * Groups students by the phonics skill they need next, regardless of grade.
+   *  - More skills than groups: merges neighboring skills, closest skills first, then smallest groups.
+   *  - Fewer skills than groups: splits groups of more than 8, lower scores first.
+   *  - Students who passed stay separate from phonics groups and are ordered by DIBELS/Math need.
+   */
+  function buildPhonicsGroups(tutStudents, maxGroups) {
+    const SPLIT_ABOVE = 8;
+    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
+    const byBand = {}, unplaced = [];
+    tutStudents.forEach(function(s) {
+      const p = parsePhonics(s);
+      const item = { s: s, p: p, gap: getTutoringGap(s) };
+      if (p.band === null) unplaced.push(item);
+      else (byBand[p.band] = byBand[p.band] || []).push(item);
+    });
+    function nullLast(a, b) {
+      if (a === b) return 0;
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return a - b;
+    }
+    function byNeed(a, b) {
+      return nullLast(a.p.band, b.p.band) || nullLast(a.p.score, b.p.score) || nullLast(a.gap, b.gap) || a.s.name.localeCompare(b.s.name);
+    }
+
+    let sets = Object.keys(byBand).map(Number).sort(function(a, b) { return a - b; }).map(function(b) {
+      return { lo: b, hi: b, items: byBand[b].sort(byNeed), part: 0, parts: 1 };
+    });
+    while (sets.length > k) {
+      let best = 0, bestCost = Infinity;
+      for (let i = 0; i < sets.length - 1; i++) {
+        const cost = (sets[i + 1].hi === PHONICS_PASS_BAND ? 1e9 : 0) + (sets[i + 1].hi - sets[i].lo) * 1e5 + sets[i].items.length + sets[i + 1].items.length;
+        if (cost < bestCost) { bestCost = cost; best = i; }
+      }
+      const a = sets[best], b = sets[best + 1];
+      sets.splice(best, 2, { lo: a.lo, hi: b.hi, items: a.items.concat(b.items), part: 0, parts: 1 });
+    }
+    if (sets.length < k) {
+      // Give each extra group to whichever skill currently has the largest groups
+      let spare = k - sets.length;
+      while (spare > 0) {
+        const big = sets.reduce(function(m, x) { return x.items.length / x.parts > m.items.length / m.parts ? x : m; }, sets[0]);
+        if (!big || big.items.length / big.parts <= SPLIT_ABOVE) break;
+        big.parts++;
+        spare--;
+      }
+      const split = [];
+      sets.forEach(function(x) {
+        let cursor = 0;
+        for (let n = 0; n < x.parts; n++) {
+          const size = Math.floor(x.items.length / x.parts) + (n < x.items.length % x.parts ? 1 : 0);
+          split.push({ lo: x.lo, hi: x.hi, items: x.items.slice(cursor, cursor + size), part: n, parts: x.parts });
+          cursor += size;
+        }
+      });
+      sets = split;
+    }
+
+    const groups = sets.map(function(x, g) {
+      const pal = tutoringPalette(g, sets.length);
+      const bands = PHONICS_BANDS.filter(function(b, i) { return x.items.some(function(it) { return it.p.band === i; }); });
+      const hasPass = x.hi === PHONICS_PASS_BAND;
+      const ids = bands.map(function(b) { return b.id; }).concat(hasPass ? ['Passed'] : []).join(' + ');
+      const partTxt = x.parts > 1 ? ' (' + (x.part + 1) + ' of ' + x.parts + ')' : '';
+      let desc;
+      if (!bands.length) desc = 'No phonics gap found. Ordered by distance from DIBELS and Math goals';
+      else if (bands.length > 1 || hasPass) desc = 'Neighboring skills combined: ' + bands.map(function(b) { return b.id + ' ' + b.label; }).concat(hasPass ? ['passed survey'] : []).join('; ');
+      else desc = 'Passing score: ' + (x.lo === 0 ? 'all 83 items' : (x.lo === 8 ? '21 of 24' : '13 of 15')) + (x.parts > 1 ? '. Lower scores are in earlier groups' : '');
+      return {
+        id: 'PHONICS_' + (g + 1),
+        title: 'Group ' + (g + 1) + ': ' + (!bands.length ? 'Passed phonics' : ids + (bands.length === 1 && !hasPass ? ' ' + bands[0].label : '')) + partTxt,
+        shortTitle: 'Group ' + (g + 1) + ': ' + ids,
+        desc: desc,
+        color: pal.color,
+        pillCls: pal.pillCls,
+        members: x.items.map(function(it) { return it.s; })
+      };
+    });
+    if (unplaced.length) {
+      groups.push({
+        id: 'PENDING',
+        title: 'No usable phonics score',
+        desc: 'Not surveyed yet, or the sheet entry needs checking. Ordered by distance from DIBELS and Math goals',
+        color: '#64748b',
+        pillCls: 't-miss',
+        members: unplaced.sort(byNeed).map(function(it) { return it.s; })
+      });
+    }
+    return groups;
+  }
+
+  function buildTutoringGroups(tutStudents, maxGroups) {
+    if (getTutoringMode() === 'PHONICS') return buildPhonicsGroups(tutStudents, maxGroups);
+    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
     const scored = [];
     const pending = [];
 
@@ -2823,10 +3010,7 @@
         const mMin = mVals.length ? Math.min.apply(null, mVals) : null;
         const mMax = mVals.length ? Math.max.apply(null, mVals) : null;
 
-        const palIdx = groupCount === 1
-          ? 0
-          : Math.min(palette.length - 1, Math.round((g / (groupCount - 1)) * (palette.length - 1)));
-        const pal = palette[palIdx];
+        const pal = tutoringPalette(g, groupCount);
 
         const rangeParts = [];
         if (dMin !== null) rangeParts.push('DIBELS ' + (dMin === dMax ? fmtSigned(dMin) : (fmtSigned(dMin) + ' to ' + fmtSigned(dMax))));
@@ -2859,6 +3043,8 @@
 
   function renderTutoringGroups() {
     const tutStudents = FILTERED.filter(function(s) { return s.tutoring === true; });
+    const mode = getTutoringMode();
+    const showPhonics = hasPhonicsData();
     const groups = buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups);
     const groupLookup = {};
     groups.forEach(function(g) {
@@ -2880,6 +3066,7 @@
             '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + ' \u2022 Attn ' + esc(fmtAttn(s.attendance.attnPct)) + '</div>' +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
+            (showPhonics ? '<div>Phonics: <strong>' + esc(parsePhonics(s).text) + '</strong></div>' : '') +
             '<div>DIBELS: <strong>' + (dScore !== null ? dScore : '—') + '</strong>' + (dDiff !== null ? ' (' + fmtSigned(dDiff) + ')' : '') + '</div>' +
             '<div>Math: <strong>' + (mScore !== null ? mScore : '—') + '</strong>' + (mDiff !== null ? ' (' + fmtSigned(mDiff) + ')' : '') + '</div>' +
           '</div>' +
@@ -2912,7 +3099,8 @@
         '<td><strong>' + (idx + 1) + '</strong></td>' +
         '<td><strong>' + esc(s.name) + '</strong><div style="font-size:11px;color:var(--muted);">ID: ' + esc(s.student_key) + '</div></td>' +
         '<td>Gr ' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + '</td>' +
-        '<td><span class="tier-pill ' + gDef.pillCls + '">' + esc(gDef.title) + '</span></td>' +
+        '<td><span class="tier-pill ' + gDef.pillCls + '">' + esc(gDef.shortTitle || gDef.title) + '</span></td>' +
+        (showPhonics ? '<td><strong>' + esc(parsePhonics(s).text) + '</strong></td>' : '') +
         '<td>' + tierPill(d.moyLevel) + ' <strong>' + (dScore !== null ? dScore : '—') + '</strong></td>' +
         '<td>' + tierPill(getStudentMathLevel(s)) + ' <strong>' + (mScore !== null ? mScore : '—') + '</strong></td>' +
         '<td>' + esc(fmtAttn(s.attendance.attnPct)) + '</td>' +
@@ -2926,13 +3114,17 @@
     return '<div class="card">' +
       '<div class="card-header">' +
         '<div>' +
-          '<h2 class="card-title">Tutoring Groups (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' need-based group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
-          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). Split into up to 7 groups by how far each student is from their own grade\'s MOY goals. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
+          '<h2 class="card-title">Tutoring Groups (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
+          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). ' + (mode === 'PHONICS'
+            ? 'Grouped by the CORE Phonics Survey skill each student needs next. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room.'
+            : 'Split into up to 7 groups by how far each student is from their own grade\'s MOY goals.') +
+            ' Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;" class="no-print">' +
           '<select class="select-pill" aria-label="Number of Tutoring Groups" onchange="STATE.tutoringMaxGroups=Number(this.value);render();">' + groupCountOpts + '</select>' +
           '<div class="seg-control">' +
-            '<button class="seg-btn' + (STATE.tutoringSortMode === 'COMPOSITE' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'COMPOSITE\';render();">Combined</button>' +
+            (showPhonics ? '<button class="seg-btn' + (mode === 'PHONICS' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'PHONICS\';render();">Phonics Skill</button>' : '') +
+            '<button class="seg-btn' + (mode === 'COMPOSITE' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'COMPOSITE\';render();">DIBELS + Math</button>' +
             '<button class="seg-btn' + (STATE.tutoringSortMode === 'DIBELS_FIRST' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'DIBELS_FIRST\';render();">DIBELS First</button>' +
             '<button class="seg-btn' + (STATE.tutoringSortMode === 'MATH_FIRST' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'MATH_FIRST\';render();">Math First</button>' +
           '</div>' +
@@ -2946,8 +3138,8 @@
     '<div class="card">' +
       '<div class="card-header"><h3 class="card-title">Tutoring Roster by Need (' + sortedAllTutoring.length + ')</h3></div>' +
       '<div style="overflow-x:auto;"><table class="clean-table"><thead><tr>' +
-        '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th><th>MOY DIBELS</th><th>MOY Math</th><th>Attn</th>' +
-      '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
+        '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th>' + (showPhonics ? '<th>MOY Phonics</th>' : '') + '<th>MOY DIBELS</th><th>MOY Math</th><th>Attn</th>' +
+      '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
     '</div>';
   }
 
@@ -4385,6 +4577,16 @@
       '</div>';
     }
 
+    function buildPhonicsCard(stu) {
+      const p = parsePhonics(stu);
+      if (p.status === 'NONE') return '';
+      const next = p.status === 'NEEDS' ? 'Next skill: ' + PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label
+        : (p.status === 'PASS' ? 'Passed all sections' : 'Entry in the sheet was not recognized');
+      return '<div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--surface-2);display:flex;justify-content:space-between;gap:10px;">' +
+        '<div><strong style="font-size:13px;">CORE Phonics Survey (MOY)</strong><div style="font-size:12px;color:var(--muted);margin-top:2px;">' + esc(next) + '</div></div>' +
+        '<strong>' + esc(p.text) + '</strong></div>';
+    }
+
     document.getElementById('stuDrawerBody').innerHTML =
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:14px;border-bottom:1px solid var(--border);">' +
         '<div style="display:flex;gap:12px;align-items:center;">' +
@@ -4415,6 +4617,7 @@
       '<div style="display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:18px;">' +
         buildTargetCard('DIBELS 8th Edition Composite & Target Runway', s.assessments.DIBELS, 'DIBELS') +
         buildTargetCard('IXL Diagnostic & Grade-Level Runway', s.assessments.IXL, 'IXL') +
+        buildPhonicsCard(s) +
       '</div>' +
 
       '<div style="display:flex;justify-content:flex-end;">' +
@@ -4434,7 +4637,8 @@
       'Sheet Row','Student ID','Name','Grade','Homeroom','Attn % YTD','Unexcused Absences','Total Absences',
       'BOY DIBELS Level','BOY DIBELS Score','MOY DIBELS Level','MOY DIBELS Score','DIBELS Score Delta','DIBELS Growth Group','DIBELS MOY Target','DIBELS vs MOY Target','DIBELS Pts to EOY Goal','DIBELS Near Benchmark','DIBELS Quadrant',
       'BOY IXL Level','BOY IXL Score','MOY IXL Level','MOY IXL Score','IXL Score Delta','IXL Growth Group','IXL MOY Target','IXL vs MOY Target','IXL Pts to EOY Goal','IXL Quadrant',
-      'DIBELS EOY Test Outlook','IXL EOY Test Outlook'
+      'DIBELS EOY Test Outlook','IXL EOY Test Outlook',
+      'CP MOY S','CP MOY #','Phonics Next Skill'
     ];
     function q(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
     const rows = [headers.map(q).join(',')];
@@ -4447,7 +4651,8 @@
         s.attendance.attnPct !== null ? s.attendance.attnPct + '%' : '', s.attendance.unexcused, s.attendance.totalAbs,
         d.boyLevel, d.boyScore, d.moyLevel, d.moyScore, d.scoreDelta, dGroup, d.moyTarget, d.moyTargetDiff, d.ptsToEoyTarget, d.nearBenchmark ? 'Yes' : 'No', d.quadrant,
         i.boyLevel, i.boyScore, i.moyLevel, i.moyScore, i.scoreDelta, iGroup, i.moyTarget, i.moyTargetDiff, i.ptsToEoyTarget, i.quadrant,
-        isTestedGrade(s) ? getPassDef(getPassOutlook(d).id).label : '', isTestedGrade(s) ? getPassDef(getPassOutlook(i).id).label : ''
+        isTestedGrade(s) ? getPassDef(getPassOutlook(d).id).label : '', isTestedGrade(s) ? getPassDef(getPassOutlook(i).id).label : '',
+        s.phonics ? s.phonics.section : '', s.phonics ? s.phonics.score : '', phonicsNextSkill(s)
       ].map(q).join(','));
     });
     const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
@@ -4568,6 +4773,7 @@
         homeroom: r.hr,
         tutoring: idx % 3 !== 0,
         tutoringRaw: (idx % 3 !== 0) ? 'Yes' : '#N/A',
+        phonics: [['PASS', 'PASS'], ['E', '9'], ['G', '11'], ['I', '7'], ['L', '16'], ['H', '10'], ['', '']].map(function(p) { return { section: p[0], score: p[1] }; })[idx % 7],
         mathScore: r.iMoy,
         mathLevel: r.iMoy >= 210 ? 'On grade' : (r.iMoy >= 160 ? 'Below grade' : 'Far below grade'),
         demographics: { race: 'Sample', gender: idx % 2 ? 'F' : 'M', sped: idx % 6 === 0 ? 'Yes' : 'No', disadvantaged: 'No', el: idx % 7 === 0 ? 'Yes' : 'No', kaiapuni: 'No', plan504: 'No' },

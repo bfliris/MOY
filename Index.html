@@ -2866,8 +2866,69 @@
     return { status: 'NEEDS', band: next.band, score: null, text: text + ' met \u2192 ' + next.id };
   }
 
-  function phonicsNextSkill(s) {
+  let PHONICS_REFS = { data: null, list: [] };
+
+  /** Surveyed students, used as the comparison set for estimates. Ignores filters so estimates stay stable. */
+  function getPhonicsRefs() {
+    if (PHONICS_REFS.data !== DATA) {
+      PHONICS_REFS = {
+        data: DATA,
+        list: DATA.students.map(function(s) { return { s: s, band: parsePhonics(s).band }; })
+          .filter(function(r) { return r.band !== null; })
+      };
+    }
+    return PHONICS_REFS.list;
+  }
+
+  /**
+   * parsePhonics() plus an estimated band for students without a usable survey score. The estimate is the
+   * middle skill of the 3 surveyed students in the same grade with the closest MOY DIBELS scores.
+   *  - Nobody surveyed in that grade: uses the nearest grade, comparing distance from each grade's MOY goal.
+   *  - No DIBELS score: uses the middle skill of all surveyed students in the grade.
+   * band stays null when there is nothing to compare with.
+   */
+  function placePhonics(s) {
     const p = parsePhonics(s);
+    if (p.band !== null) return p;
+
+    const refs = getPhonicsRefs();
+    let pool = refs.filter(function(r) { return r.s.grade === s.grade && s.grade !== 'Unassigned'; });
+    const sameGrade = pool.length > 0;
+    if (!sameGrade) {
+      const own = GRADE_ORDER.indexOf(s.grade);
+      if (own === -1 || s.grade === 'Unassigned') return p;
+      const known = refs.filter(function(r) { return r.s.grade !== 'Unassigned' && GRADE_ORDER.indexOf(r.s.grade) !== -1; });
+      const dist = function(r) { return Math.abs(GRADE_ORDER.indexOf(r.s.grade) - own); };
+      const nearest = Math.min.apply(null, known.map(dist));
+      pool = known.filter(function(r) { return dist(r) === nearest; });
+    }
+    const field = sameGrade ? 'moyScore' : 'moyTargetDiff';
+    const mine = toFinNum(s.assessments.DIBELS[field]);
+    let basis = 'grade only';
+    if (mine !== null) {
+      const scored = pool.map(function(r) {
+        const v = toFinNum(r.s.assessments.DIBELS[field]);
+        return { band: r.band, d: v === null ? null : Math.abs(v - mine) };
+      }).filter(function(r) { return r.d !== null; }).sort(function(a, b) { return a.d - b.d || a.band - b.band; });
+      if (scored.length) {
+        pool = scored.slice(0, 3);
+        basis = 'grade + DIBELS';
+      }
+    }
+    if (!pool.length) return p;
+
+    const bands = pool.map(function(r) { return r.band; }).sort(function(a, b) { return a - b; });
+    const band = bands[Math.floor((bands.length - 1) / 2)]; // even count: the earlier skill
+    const name = band === PHONICS_PASS_BAND ? 'Passed' : PHONICS_BANDS[band].id;
+    return {
+      status: p.status, band: band, score: null, estimated: true, basis: basis,
+      text: 'Est. ' + name + (p.status === 'CHECK' ? ' (' + p.text + ')' : '')
+    };
+  }
+
+  function phonicsNextSkill(s) {
+    const p = placePhonics(s);
+    if (p.estimated) return 'Estimated from ' + p.basis + ': ' + (p.band === PHONICS_PASS_BAND ? 'Passed' : PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label);
     if (p.status === 'NEEDS') return PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label;
     return p.status === 'PASS' ? 'Passed' : (p.status === 'CHECK' ? 'Check entry' : '');
   }
@@ -2884,6 +2945,7 @@
    * Groups students by the phonics skill they need next, regardless of grade.
    *  - More skills than groups: merges neighboring skills, closest skills first, then smallest groups.
    *  - Fewer skills than groups: splits groups of more than 8, lower scores first.
+   *  - Students without a usable score join the group that placePhonics() estimates, listed last.
    *  - Students who passed stay separate from phonics groups and are ordered by DIBELS/Math need.
    */
   function buildPhonicsGroups(tutStudents, maxGroups) {
@@ -2891,7 +2953,7 @@
     const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
     const byBand = {}, unplaced = [];
     tutStudents.forEach(function(s) {
-      const p = parsePhonics(s);
+      const p = placePhonics(s);
       const item = { s: s, p: p, gap: getTutoringGap(s) };
       if (p.band === null) unplaced.push(item);
       else (byBand[p.band] = byBand[p.band] || []).push(item);
@@ -2949,6 +3011,8 @@
       if (!bands.length) desc = 'No phonics gap found. Ordered by distance from DIBELS and Math goals';
       else if (bands.length > 1 || hasPass) desc = 'Neighboring skills combined: ' + bands.map(function(b) { return b.id + ' ' + b.label; }).concat(hasPass ? ['passed survey'] : []).join('; ');
       else desc = 'Passing score: ' + (x.lo === 0 ? 'all 83 items' : (x.lo === 8 ? '21 of 24' : '13 of 15')) + (x.parts > 1 ? '. Lower scores are in earlier groups' : '');
+      const estCount = x.items.filter(function(it) { return it.p.estimated; }).length;
+      if (estCount) desc += '. Includes ' + estCount + ' estimated, survey to confirm';
       return {
         id: 'PHONICS_' + (g + 1),
         title: 'Group ' + (g + 1) + ': ' + (!bands.length ? 'Passed phonics' : ids + (bands.length === 1 && !hasPass ? ' ' + bands[0].label : '')) + partTxt,
@@ -2963,7 +3027,7 @@
       groups.push({
         id: 'PENDING',
         title: 'No usable phonics score',
-        desc: 'Not surveyed yet, or the sheet entry needs checking. Ordered by distance from DIBELS and Math goals',
+        desc: 'No surveyed students to compare with, or no recognized grade. Ordered by distance from DIBELS and Math goals',
         color: '#64748b',
         pillCls: 't-miss',
         members: unplaced.sort(byNeed).map(function(it) { return it.s; })
@@ -3082,7 +3146,7 @@
             '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + ' \u2022 Attn ' + esc(fmtAttn(s.attendance.attnPct)) + '</div>' +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
-            (showPhonics ? '<div>Phonics: <strong>' + esc(parsePhonics(s).text) + '</strong></div>' : '') +
+            (showPhonics ? '<div>Phonics: <strong>' + esc(placePhonics(s).text) + '</strong></div>' : '') +
             '<div>DIBELS: <strong>' + (dScore !== null ? dScore : '—') + '</strong>' + (dDiff !== null ? ' (' + fmtSigned(dDiff) + ')' : '') + '</div>' +
             '<div>Math: <strong>' + (mScore !== null ? mScore : '—') + '</strong>' + (mDiff !== null ? ' (' + fmtSigned(mDiff) + ')' : '') + '</div>' +
           '</div>' +
@@ -3116,7 +3180,7 @@
         '<td><strong>' + esc(s.name) + '</strong><div style="font-size:11px;color:var(--muted);">ID: ' + esc(s.student_key) + '</div></td>' +
         '<td>Gr ' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + '</td>' +
         '<td><span class="tier-pill ' + gDef.pillCls + '">' + esc(gDef.shortTitle || gDef.title) + '</span></td>' +
-        (showPhonics ? '<td><strong>' + esc(parsePhonics(s).text) + '</strong></td>' : '') +
+        (showPhonics ? '<td><strong>' + esc(placePhonics(s).text) + '</strong></td>' : '') +
         '<td>' + tierPill(d.moyLevel) + ' <strong>' + (dScore !== null ? dScore : '—') + '</strong></td>' +
         '<td>' + tierPill(getStudentMathLevel(s)) + ' <strong>' + (mScore !== null ? mScore : '—') + '</strong></td>' +
         '<td>' + esc(fmtAttn(s.attendance.attnPct)) + '</td>' +
@@ -3132,7 +3196,7 @@
         '<div>' +
           '<h2 class="card-title">Tutoring Groups (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
           '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). ' + (mode === 'PHONICS'
-            ? 'Grouped by the CORE Phonics Survey skill each student needs next. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room.'
+            ? 'Grouped by the CORE Phonics Survey skill each student needs next. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. <strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.'
             : 'Split into up to 7 groups by how far each student is from their own grade\'s MOY goals.') +
             ' Never more than 7 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
@@ -4594,9 +4658,9 @@
     }
 
     function buildPhonicsCard(stu) {
-      const p = parsePhonics(stu);
-      if (p.status === 'NONE') return '';
-      const next = p.status === 'NEEDS' ? 'Next skill: ' + PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label
+      const p = hasPhonicsData() ? placePhonics(stu) : parsePhonics(stu);
+      if (p.status === 'NONE' && !p.estimated) return '';
+      const next = p.estimated ? phonicsNextSkill(stu) + '. Survey to confirm' : p.status === 'NEEDS' ? 'Next skill: ' + PHONICS_BANDS[p.band].id + ' ' + PHONICS_BANDS[p.band].label
         : (p.status === 'PASS' ? 'Passed all sections' : 'Entry in the sheet was not recognized');
       return '<div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--surface-2);display:flex;justify-content:space-between;gap:10px;">' +
         '<div><strong style="font-size:13px;">CORE Phonics Survey (MOY)</strong><div style="font-size:12px;color:var(--muted);margin-top:2px;">' + esc(next) + '</div></div>' +

@@ -229,6 +229,8 @@ function getLiveDashboardData(requestedTabName) {
     return Number.isFinite(f) ? Math.round(f * 100) / 100 : null;
   }
 
+  const historyCols = findHistoryColumns_(Object.keys(colMap));
+
   const students = [];
   const comparison = { DIBELS: { school: null, grades: {} }, IXL: { school: null, grades: {} } };
   let gradedStudentCount = 0;
@@ -303,6 +305,7 @@ function getLiveDashboardData(requestedTabName) {
       tutoringRaw: tutoringRaw || '#N/A',
       // CORE Phonics Survey as typed: section letter (or PASS) and score. Interpreted by parsePhonics() in Index.html
       phonics: { section: getStr(r, 'cp moy s'), score: getStr(r, 'cp moy #') },
+      history: readHistory_(historyCols, r, getStr, getNum, getAttnPct),
       mathScore: moyMathScore !== null ? moyMathScore : moyIxl.score,
       mathLevel: moyMathLevel || moyIxl.rawLevel,
       demographics: userInfo.canSeeDemographics ? {
@@ -343,10 +346,77 @@ function getLiveDashboardData(requestedTabName) {
     availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
     asOfDate: todayIso,
     hasGradesPopulated: gradedStudentCount > 0,
+    historyColumns: historyCols,
     students: students,
     comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE),
     demographics: demographics
   };
+}
+
+/* ==========================================================================
+   PRIOR-YEAR HISTORY
+   ========================================================================== */
+
+/**
+ * Finds prior-year columns: any header starting with a school year, such as "25-26 ELA MOY" or
+ * "24-25 Attn % YTD". Columns without a year are always this year's data. Expects lowercase headers.
+ * Returns { years: ['24-25', '25-26'], cols: { '25-26': { elaMoy: header, ... } }, ignored: [header] }.
+ */
+function findHistoryColumns_(headers) {
+  const out = { years: [], cols: {}, ignored: [] };
+  headers.forEach(function(header) {
+    const m = header.match(/^(?:sy\s*)?(?:20)?(\d{2})\s*[-\u2013\/]\s*(?:20)?(\d{2})\s+(.+)$/);
+    if (!m || (Number(m[1]) + 1) % 100 !== Number(m[2])) return;
+    const year = m[1] + '-' + m[2], rest = m[3];
+    const subj = /\b(?:ela|dibels|reading)\b/.test(rest) ? 'ela' : (/\b(?:math|ixl)\b/.test(rest) ? 'math' : '');
+    const term = (rest.match(/\b(boy|moy|eoy)\b/) || [])[1];
+    let key = null;
+    if (subj && /\bgrow/.test(rest)) key = subj + 'Growth';
+    else if (subj && term && !/\bscore\b/.test(rest)) key = subj + term.charAt(0).toUpperCase() + term.slice(1);
+    else if (!subj && /\b(?:attn|attendance)\b/.test(rest)) key = 'attn';
+    else if (!subj && /\babsen/.test(rest) && !/unexcused/.test(rest)) key = 'absences';
+
+    if (!key || (out.cols[year] && out.cols[year][key])) { out.ignored.push(header); return; }
+    if (!out.cols[year]) { out.cols[year] = {}; out.years.push(year); }
+    out.cols[year][key] = header;
+  });
+  out.years.sort();
+  return out;
+}
+
+/** One entry per prior year that has any data for this student. "null", "#N/A" and blanks count as no data. */
+function readHistory_(historyCols, r, getStr, getNum, getAttnPct) {
+  const out = [];
+  historyCols.years.forEach(function(year) {
+    const cols = historyCols.cols[year], e = { year: year };
+    Object.keys(cols).forEach(function(key) {
+      let v = null;
+      if (key === 'attn') v = getAttnPct(r, cols[key]);
+      else if (key === 'absences') v = getNum(r, cols[key]);
+      else if (key === 'elaGrowth' || key === 'mathGrowth') {
+        // ELA growth is a rating such as "2. Above Average"; math growth is points
+        v = getNum(r, cols[key]);
+        const text = getStr(r, cols[key]).replace(/^\d+\s*[.):-]\s*/, '');
+        if (v === null && /average|typical|expected/i.test(text)) v = text;
+      } else v = historyLevel_(getStr(r, cols[key]), key.indexOf('ela') === 0);
+      if (v !== null) e[key] = v;
+    });
+    // The export shows 0 growth for some students who were never tested
+    ['ela', 'math'].forEach(function(s) {
+      if (e[s + 'Growth'] === 0 && !e[s + 'Boy'] && !e[s + 'Moy'] && !e[s + 'Eoy']) delete e[s + 'Growth'];
+    });
+    if (Object.keys(e).length > 1) out.push(e);
+  });
+  return out;
+}
+
+/** Returns the same level names used for this year's data, or null when the cell isn't a level. */
+function historyLevel_(raw, isEla) {
+  const s = raw.toLowerCase().replace(/^\d+\s*[.):-]\s*/, '').replace(/\s+/g, ' ');
+  const names = isEla
+    ? { 'well below benchmark': 'Well Below Benchmark', 'below benchmark': 'Below Benchmark', 'at benchmark': 'At Benchmark', 'above benchmark': 'Above Benchmark' }
+    : { 'far below grade': 'Far below grade', 'below grade': 'Below grade', 'on grade': 'On grade', 'above grade': 'Above grade' };
+  return names[s] || null;
 }
 
 /* ==========================================================================

@@ -502,6 +502,8 @@
     .cmp-mix { display: grid; grid-template-columns: 170px 42px 1fr 58px; gap: 4px 10px; align-items: center; font-size: 12px; }
     .cmp-mix .stacked-track { height: 22px; }
     .cmp-mix .stacked-seg { cursor: default; }
+    .trend-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .hist-table td { white-space: nowrap; }
     .cmp-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 11.5px; font-weight: 700; margin-bottom: 12px; }
 
     .clean-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
@@ -985,6 +987,12 @@
       .cmp-bar { height: 5px; margin: 3px 0 2px; }
       .cmp-note { font-size: 8.5px; }
       .cmp-mix { grid-template-columns: 120px 32px 1fr 44px; }
+      .hist-table { font-size: 9.5px; }
+      .hist-table td, .hist-table th { padding: 3px 4px !important; white-space: normal; }
+      .hist-table tr { break-inside: avoid; }
+      .hist-table .tier-pill { font-size: 8.5px; padding: 1px 4px; }
+      .card:has(> .hist-scroll) { break-inside: auto !important; break-before: page; }
+      .hist-scroll { overflow: visible !important; }
       .cmp-bar, .cmp-bar > *, .stacked-seg { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       /* All outlook groups side by side, starting on a fresh page */
       .pace-board.pass-board { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) !important; gap: 7px; }
@@ -1097,6 +1105,10 @@
           <span>&#8646; Teacher Comparison</span>
           <span class="nav-pill" id="pill_TEACHER_COMPARE">—</span>
         </button>
+        <button class="nav-btn" id="nav_HISTORY" onclick="setView('HISTORY')">
+          <span>&#128200; Multi-Year Trends</span>
+          <span class="nav-pill" id="pill_HISTORY">0</span>
+        </button>
         <button class="nav-btn" id="nav_TUTORING_GROUPS" onclick="setView('TUTORING_GROUPS')">
           <span>&#128218; Tutoring Groups</span>
           <span class="nav-pill" id="pill_TUTORING_GROUPS">0</span>
@@ -1192,6 +1204,8 @@
     passGroupFilter: 'ALL',    // 'ALL' | 'ON_TRACK' | 'SLOWING' | 'PUSH' | 'FAR' | 'NONE'
     passAllGrades: false,      // false = state-tested grades only
     compareHidden: {},         // grade -> homerooms unchecked on Teacher Comparison
+    historyYear: null,         // prior year compared with this year; null = most recent
+    trendFilter: 'ALL',        // 'ALL' | a TREND_DEFS id
     attnQuadFilter: null,
     demoDim: 'race',
     showGoalRef: false,
@@ -1479,6 +1493,7 @@
     STATE.quadFilter = 'ALL';
     STATE.growthGroupFilter = 'ALL';
     STATE.passGroupFilter = 'ALL';
+    STATE.trendFilter = 'ALL';
     STATE.attnQuadFilter = null;
     STATE.parentStudentRow = 'ALL';
     STATE.parentShowAllLimit = false;
@@ -1722,10 +1737,12 @@
       subjCtrl.title = dimSubj ? 'Both DIBELS and IXL are included together in this view' : 'Switch Assessment';
     }
 
-    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TEACHER_COMPARE', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
+    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TEACHER_COMPARE', 'HISTORY', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
       const el = document.getElementById('nav_' + v);
       if (el) el.className = (STATE.view === v) ? 'nav-btn active' : 'nav-btn';
     });
+
+    document.getElementById('pill_HISTORY').textContent = FILTERED.filter(function(s) { return getTrend(s, subj).id !== 'NONE'; }).length;
 
     // Teacher Comparison always covers whole homerooms in one grade, so these two filters don't apply there
     const isCompare = STATE.view === 'TEACHER_COMPARE';
@@ -1766,7 +1783,7 @@
       '</div>' +
     '</div>';
 
-    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING' && !isCompare) {
+    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING' && !isCompare && STATE.view !== 'HISTORY') {
       html += renderTargetReferenceBanner();
       // Test Outlook covers tested grades only, so all-grade KPIs above it would not match its counts
       if (STATE.view !== 'TEST_OUTLOOK') html += renderHeroKpis(hold, mondayItems);
@@ -1777,6 +1794,7 @@
     else if (STATE.view === 'GROWTH_MAP') html += renderGrowthMap();
     else if (STATE.view === 'GROWTH_GROUPS') html += renderGrowthGroups();
     else if (STATE.view === 'TEST_OUTLOOK') html += renderTestOutlook();
+    else if (STATE.view === 'HISTORY') html += renderHistory();
     else if (isCompare) html += renderTeacherCompare();
     else if (STATE.view === 'TUTORING_GROUPS') html += renderTutoringGroups();
     else if (STATE.view === 'ACCESS_ATTENDANCE') html += renderAccessAttendance();
@@ -3880,39 +3898,49 @@
       '<div class="cmp-scroll"><table class="cmp-table" style="min-width:' + (220 + cols.length * 125) + 'px;"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div></div>';
   }
 
+  function getLevels(subj) {
+    return subj === 'DIBELS'
+      ? ['Well Below Benchmark', 'Below Benchmark', 'At Benchmark', 'Above Benchmark']
+      : ['Far below grade', 'Below grade', 'On grade', 'Above grade'];
+  }
+
+  function getTierDefs(subj) {
+    return getLevels(subj).map(function(l, i) { return { id: l, label: l, color: ['#dc2626', '#b45309', '#15803d', '#0284c7'][i] }; });
+  }
+
+  function mixLegend(defs) {
+    return '<div class="cmp-legend">' + defs.map(function(d) {
+      return '<span style="color:' + d.color + ';">&#9632; ' + esc(d.label) + '</span>';
+    }).join('') + '</div>';
+  }
+
+  /** One labelled 100% bar inside a .cmp-mix grid. counts is keyed by def id; other keys are ignored. */
+  function mixBar(defs, counts, tag, name) {
+    const tot = defs.reduce(function(sum, d) { return sum + (counts[d.id] || 0); }, 0);
+    return '<strong style="overflow-wrap:anywhere;">' + esc(name) + '</strong><span class="cmp-note">' + tag + '</span><div class="stacked-track">' + defs.map(function(d) {
+      const c = counts[d.id] || 0, pct = Math.round((c / (tot || 1)) * 100);
+      return c ? '<div class="stacked-seg" title="' + esc(d.label) + ': ' + c + ' of ' + tot + ' (' + pct + '%)" style="width:' + ((c / tot) * 100).toFixed(2) + '%;background:' + d.color + ';">' + (pct >= 8 ? pct + '%' : '') + '</div>' : '';
+    }).join('') + '</div><span class="cmp-note">n = ' + tot + '</span>';
+  }
+
   function buildCompareMixes(subj, data) {
     const rows = data.shown.concat([data.all]);
-    const tiers = (subj === 'DIBELS'
-      ? ['Well Below Benchmark', 'Below Benchmark', 'At Benchmark', 'Above Benchmark']
-      : ['Far below grade', 'Below grade', 'On grade', 'Above grade']
-    ).map(function(l, i) { return { id: l, label: l, color: ['#dc2626', '#b45309', '#15803d', '#0284c7'][i] }; });
+    const tiers = getTierDefs(subj);
     const paces = GROWTH_PACE_DEFS.slice().reverse().map(function(d) { return { id: d.id, label: d.label, color: d.color }; });
 
-    function legend(defs) {
-      return '<div class="cmp-legend">' + defs.map(function(d) {
-        return '<span style="color:' + d.color + ';">&#9632; ' + esc(d.label) + '</span>';
-      }).join('') + '</div>';
-    }
-    function bar(defs, counts, tag, name) {
-      const tot = defs.reduce(function(sum, d) { return sum + (counts[d.id] || 0); }, 0);
-      return '<strong style="overflow-wrap:anywhere;">' + esc(name) + '</strong><span class="cmp-note">' + tag + '</span><div class="stacked-track">' + defs.map(function(d) {
-        const c = counts[d.id] || 0, pct = Math.round((c / (tot || 1)) * 100);
-        return c ? '<div class="stacked-seg" title="' + esc(d.label) + ': ' + c + ' of ' + tot + ' (' + pct + '%)" style="width:' + ((c / tot) * 100).toFixed(2) + '%;background:' + d.color + ';">' + (pct >= 8 ? pct + '%' : '') + '</div>' : '';
-      }).join('') + '</div><span class="cmp-note">n = ' + tot + '</span>';
-    }
     function tierCounts(arr, key) {
       const c = {};
       arr.forEach(function(s) { const l = s.assessments[subj][key]; c[l] = (c[l] || 0) + 1; });
       return c;
     }
     return '<div class="card"><h2 class="card-title">Benchmark Levels, BOY and MOY</h2>' +
-      '<p class="card-subtitle" style="margin-bottom:8px;">Share of tested students at each level.</p>' + legend(tiers) +
+      '<p class="card-subtitle" style="margin-bottom:8px;">Share of tested students at each level.</p>' + mixLegend(tiers) +
       '<div class="cmp-mix">' + rows.map(function(r) {
-        return bar(tiers, tierCounts(r.students, 'boyLevel'), 'BOY', r.homeroom) + bar(tiers, tierCounts(r.students, 'moyLevel'), 'MOY', '');
+        return mixBar(tiers, tierCounts(r.students, 'boyLevel'), 'BOY', r.homeroom) + mixBar(tiers, tierCounts(r.students, 'moyLevel'), 'MOY', '');
       }).join('') + '</div></div>' +
       '<div class="card"><h2 class="card-title">Growth Groups</h2>' +
-      '<p class="card-subtitle" style="margin-bottom:8px;">Share of students in each group from the Growth Groups tab.</p>' + legend(paces) +
-      '<div class="cmp-mix">' + rows.map(function(r) { return bar(paces, r.st.paceCounts, '', r.homeroom); }).join('') + '</div></div>';
+      '<p class="card-subtitle" style="margin-bottom:8px;">Share of students in each group from the Growth Groups tab.</p>' + mixLegend(paces) +
+      '<div class="cmp-mix">' + rows.map(function(r) { return mixBar(paces, r.st.paceCounts, '', r.homeroom); }).join('') + '</div></div>';
   }
 
   /** Same measures as the table: one row per checked teacher plus the grade. */
@@ -3937,6 +3965,204 @@
       return row.map(q).join(',');
     }));
     downloadCsv(rows, 'Teacher_Comparison_Grade_' + sanitizeFilenamePart(grade) + '_' + STATE.subject + '.csv');
+  }
+
+  /* ==================== VIEW 4C: MULTI-YEAR TRENDS ==================== */
+
+  const TREND_DEFS = [
+    { id: 'SLIPPED', label: 'Slipped below goal', icon: '&#9660;', color: '#b91c1c', desc: 'Met the MOY goal then, but not this year' },
+    { id: 'BELOW', label: 'Below goal both years', icon: '&#9632;', color: '#b45309', desc: 'Below the goal, and not a higher level than before' },
+    { id: 'RISING', label: 'Below goal, moving up', icon: '&#8599;', color: '#6d28d9', desc: 'Still below the goal, but a higher level than before' },
+    { id: 'REACHED', label: 'Reached goal', icon: '&#9650;', color: '#0369a1', desc: 'Below the MOY goal then, meeting it this year' },
+    { id: 'HELD', label: 'Stayed at goal', icon: '&#9679;', color: '#15803d', desc: 'Met the MOY goal both years' },
+    { id: 'NONE', label: 'Not enough history', icon: '&#9675;', color: '#64748b', desc: 'Missing a MOY level in one of the two years' }
+  ];
+
+  function getHistoryYears() {
+    return (DATA.historyColumns && DATA.historyColumns.years) || [];
+  }
+
+  function getHistoryYear() {
+    const years = getHistoryYears();
+    return years.indexOf(STATE.historyYear) !== -1 ? STATE.historyYear : (years[years.length - 1] || null);
+  }
+
+  function getHistoryEntry(s, year) {
+    return (s.history || []).find(function(e) { return e.year === year; }) || {};
+  }
+
+  /** Level for a school year (null = this year) and season ('Boy' | 'Moy' | 'Eoy'), or null when not tested. */
+  function getLevelAt(s, subj, year, term) {
+    const lvl = year === null
+      ? (term === 'Eoy' ? null : s.assessments[subj][term === 'Boy' ? 'boyLevel' : 'moyLevel'])
+      : getHistoryEntry(s, year)[(subj === 'DIBELS' ? 'ela' : 'math') + term];
+    return getLevels(subj).indexOf(lvl) !== -1 ? lvl : null;
+  }
+
+  /** Compares MOY with MOY, because BOY, MOY and EOY goals are not equally hard to meet. */
+  function getTrend(s, subj) {
+    const levels = getLevels(subj), year = getHistoryYear();
+    const then = year ? levels.indexOf(getLevelAt(s, subj, year, 'Moy')) : -1;
+    const now = levels.indexOf(getLevelAt(s, subj, null, 'Moy'));
+    let id;
+    if (then === -1 || now === -1) id = 'NONE';
+    else if (now >= 2) id = then >= 2 ? 'HELD' : 'REACHED';
+    else id = then >= 2 ? 'SLIPPED' : (now > then ? 'RISING' : 'BELOW');
+    return TREND_DEFS.find(function(d) { return d.id === id; });
+  }
+
+  function isChronicPct(pct) {
+    const max = (DATA.settings && toFinNum(DATA.settings.CHRONIC_ABSENCE_MAX_ATTN_PCT));
+    return pct !== null && pct <= (max !== null && max !== undefined ? max : 90);
+  }
+
+  /** Every season that has a level column, oldest first. Prior years come from the sheet's year-labelled headers. */
+  function getHistoryPoints(subj) {
+    const key = subj === 'DIBELS' ? 'ela' : 'math', pts = [];
+    getHistoryYears().forEach(function(y) {
+      ['Boy', 'Moy', 'Eoy'].forEach(function(t) {
+        if (DATA.historyColumns.cols[y][key + t]) pts.push({ year: y, term: t });
+      });
+    });
+    return pts.concat([{ year: null, term: 'Boy' }, { year: null, term: 'Moy' }]);
+  }
+
+  function historyYearLabel(y) {
+    return y === null ? 'This year' : y;
+  }
+
+  function historyGrowthText(v) {
+    if (v === null || v === undefined) return '\u2014';
+    return typeof v === 'number' ? (v > 0 ? '+' : '') + v + ' pts' : v;
+  }
+
+  function historyPill(lvl) {
+    return lvl ? tierPill(lvl) : '<span style="color:var(--muted);">\u2014</span>';
+  }
+
+  function renderHistory() {
+    const subj = STATE.subject, year = getHistoryYear(), years = getHistoryYears();
+    const measure = subj === 'DIBELS' ? 'ELA (DIBELS)' : 'Math (IXL)';
+    if (!year) {
+      return '<div class="card"><h2 class="card-title">Multi-Year Trends</h2><p class="card-subtitle">No prior-year columns found on this tab. ' +
+        'Start each prior-year header with its school year, such as "25-26 ELA MOY", "25-26 MOY Math" or "25-26 Attn % YTD".</p></div>';
+    }
+    const items = FILTERED.map(function(s) { return { s: s, t: getTrend(s, subj) }; });
+    const matched = items.filter(function(it) { return it.t.id !== 'NONE'; }).map(function(it) { return it.s; });
+    const ignored = DATA.historyColumns.ignored || [];
+
+    const yearSelect = years.length > 1
+      ? '<label style="font-size:12.5px;font-weight:700;" class="no-print">Compare this year with <select class="select-pill" onchange="STATE.historyYear=this.value;render();">' +
+          years.map(function(y) { return '<option value="' + esc(y) + '"' + (y === year ? ' selected' : '') + '>' + esc(y) + '</option>'; }).join('') + '</select></label>'
+      : '';
+    const cards = TREND_DEFS.map(function(d) {
+      const cnt = items.filter(function(it) { return it.t.id === d.id; }).length;
+      const pct = d.id !== 'NONE' && matched.length ? ' <span style="font-size:11.5px;color:var(--muted);font-weight:600;">(' + Math.round((cnt / matched.length) * 100) + '%)</span>' : '';
+      return '<button class="quad-card' + (STATE.trendFilter === d.id ? ' active' : '') + '" aria-pressed="' + (STATE.trendFilter === d.id) + '" onclick="STATE.trendFilter=STATE.trendFilter===\'' + d.id + '\'?\'ALL\':\'' + d.id + '\';render();">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<span style="font-weight:800;font-size:13px;color:' + d.color + ';">' + d.icon + ' ' + esc(d.label) + '</span>' +
+          '<span style="font-weight:800;font-size:16px;white-space:nowrap;">' + cnt + pct + '</span></div>' +
+        '<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">' + esc(d.desc) + '</div></button>';
+    }).join('');
+
+    let html = '<div class="card"><div class="card-header"><div>' +
+      '<h2 class="card-title">Multi-Year Trends: ' + esc(measure) + ', ' + esc(year) + ' to This Year</h2>' +
+      '<p class="card-subtitle">Groups compare each student\'s MOY level in ' + esc(year) + ' with MOY this year. Goals rise with each grade, so staying at the same level means keeping up with harder goals.</p>' +
+      (ignored.length && DATA.user.role === 'admin' ? '<p class="card-subtitle no-print" style="color:#b45309;">Not used, because the header was not recognized: ' + esc(ignored.join(', ')) + '</p>' : '') +
+      '</div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">' + yearSelect +
+      '<button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print Trends</button></div></div>' +
+      '<div class="trend-strip">' + cards + '</div></div>';
+
+    if (matched.length) {
+      const tiers = getTierDefs(subj);
+      let lastYear;
+      html += '<div class="card"><h2 class="card-title">Levels Over Time, Same Students</h2>' +
+        '<p class="card-subtitle" style="margin-bottom:8px;">Only the ' + matched.length + ' student' + (matched.length === 1 ? '' : 's') + ' with a MOY level in both years. Some may be missing a score in other seasons.</p>' +
+        mixLegend(tiers) + '<div class="cmp-mix">' + getHistoryPoints(subj).map(function(p) {
+          const counts = {};
+          matched.forEach(function(s) { const l = getLevelAt(s, subj, p.year, p.term); if (l) counts[l] = (counts[l] || 0) + 1; });
+          const name = p.year === lastYear ? '' : historyYearLabel(p.year);
+          lastYear = p.year;
+          return mixBar(tiers, counts, p.term.toUpperCase(), name);
+        }).join('') + '</div></div>';
+    }
+    return html + buildHistoryAttendance(year) + buildHistoryTable(items, subj, year);
+  }
+
+  function buildHistoryAttendance(year) {
+    const both = FILTERED.map(function(s) {
+      const then = toFinNum(getHistoryEntry(s, year).attn), now = toFinNum(s.attendance.attnPct);
+      return then === null || now === null ? null : { then: then, now: now };
+    }).filter(Boolean);
+    if (!both.length) return '';
+    function avg(k) { return Math.round(both.reduce(function(t, x) { return t + x[k]; }, 0) / both.length * 10) / 10; }
+    function count(then, now) { return both.filter(function(x) { return isChronicPct(x.then) === then && isChronicPct(x.now) === now; }).length; }
+    function tile(label, value, note) {
+      return '<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;"><div style="font-size:12.5px;font-weight:700;">' + label + '</div>' +
+        '<div class="cmp-val">' + value + '</div><div class="cmp-note">' + note + '</div></div>';
+    }
+    return '<div class="card"><h2 class="card-title">Attendance Over Time</h2>' +
+      '<p class="card-subtitle" style="margin-bottom:10px;">' + both.length + ' student' + (both.length === 1 ? '' : 's') + ' with attendance in ' + esc(year) + ' and this year.</p>' +
+      '<div class="trend-strip">' +
+        tile('Average attendance', avg('then') + '% &rarr; ' + avg('now') + '%', esc(year) + ' to this year') +
+        tile('Chronically absent both years', count(true, true), 'Ongoing pattern') +
+        tile('Newly chronic this year', count(false, true), 'Not chronic in ' + esc(year)) +
+        tile('No longer chronic', count(true, false), 'Chronic in ' + esc(year)) +
+      '</div></div>';
+  }
+
+  function attnCell(pct) {
+    if (pct === null) return '\u2014';
+    return isChronicPct(pct) ? '<strong style="color:#b91c1c;">' + esc(fmtAttn(pct)) + '</strong>' : esc(fmtAttn(pct));
+  }
+
+  function buildHistoryTable(items, subj, year) {
+    const order = TREND_DEFS.map(function(d) { return d.id; });
+    const list = items.filter(function(it) { return STATE.trendFilter === 'ALL' || it.t.id === STATE.trendFilter; }).sort(function(x, y) {
+      return order.indexOf(x.t.id) - order.indexOf(y.t.id) || gradeRank(x.s.grade) - gradeRank(y.s.grade) || x.s.name.localeCompare(y.s.name);
+    });
+    const pts = getHistoryPoints(subj), growthKey = subj === 'DIBELS' ? 'elaGrowth' : 'mathGrowth';
+    const hasGrowth = Boolean(DATA.historyColumns.cols[year][growthKey]);
+    const rows = list.map(function(it) {
+      const s = it.s, e = getHistoryEntry(s, year);
+      return '<tr style="cursor:pointer;" onclick="openDrawer(' + s.sheetRow + ')">' +
+        '<td><strong>' + esc(s.name) + '</strong><div class="cmp-note">Gr ' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + '</div></td>' +
+        '<td style="font-weight:700;color:' + it.t.color + ';">' + it.t.icon + ' ' + esc(it.t.label) + '</td>' +
+        pts.map(function(p) { return '<td>' + historyPill(getLevelAt(s, subj, p.year, p.term)) + '</td>'; }).join('') +
+        (hasGrowth ? '<td>' + esc(historyGrowthText(e[growthKey])) + '</td>' : '') +
+        '<td>' + attnCell(toFinNum(e.attn)) + ' &rarr; ' + attnCell(toFinNum(s.attendance.attnPct)) + '</td></tr>';
+    }).join('');
+    const title = STATE.trendFilter === 'ALL' ? 'All Students' : TREND_DEFS.find(function(d) { return d.id === STATE.trendFilter; }).label;
+    return '<div class="card"><h2 class="card-title">' + esc(title) + ' (' + list.length + ')</h2>' +
+      '<p class="card-subtitle" style="margin-bottom:8px;">Click a student for every year in both subjects. Attendance in red is chronic absence.</p>' +
+      '<div class="hist-scroll" style="overflow-x:auto;"><table class="clean-table hist-table"><thead><tr><th>Student</th><th>Trend</th>' +
+        pts.map(function(p) { return '<th>' + esc(historyYearLabel(p.year)) + ' ' + p.term.toUpperCase() + '</th>'; }).join('') +
+        (hasGrowth ? '<th>' + esc(year) + ' growth</th>' : '') + '<th>Attendance ' + esc(year) + ' &rarr; now</th></tr></thead><tbody>' +
+        (rows || '<tr><td colspan="' + (pts.length + 4) + '" style="text-align:center;color:var(--muted);padding:20px;">No students in this group.</td></tr>') +
+      '</tbody></table></div></div>';
+  }
+
+  /** Drawer card: every year, both subjects. */
+  function buildHistoryCard(s) {
+    if (!(s.history || []).length) return '';
+    function row(year, e) {
+      function levels(subj) {
+        const l = ['Boy', 'Moy', 'Eoy'].map(function(t) {
+          const v = getLevelAt(s, subj, year, t);
+          return v ? '<div style="margin-bottom:3px;"><span class="cmp-note">' + t.toUpperCase() + '</span> ' + tierPill(v) + '</div>' : '';
+        }).join('');
+        const g = e[subj === 'DIBELS' ? 'elaGrowth' : 'mathGrowth'];
+        return (l || '\u2014') + (g !== null && g !== undefined ? '<div class="cmp-note">Growth: ' + esc(historyGrowthText(g)) + '</div>' : '');
+      }
+      const abs = toFinNum(e.absences);
+      return '<tr><td><strong>' + esc(historyYearLabel(year)) + '</strong></td><td>' + levels('DIBELS') + '</td><td>' + levels('IXL') + '</td>' +
+        '<td>' + attnCell(toFinNum(e.attn)) + (abs !== null ? '<div class="cmp-note">' + abs + ' absences</div>' : '') + '</td></tr>';
+    }
+    return '<div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;"><strong style="font-size:13px;">History</strong>' +
+      '<table class="clean-table" style="margin-top:6px;"><thead><tr><th>Year</th><th>ELA (DIBELS)</th><th>Math (IXL)</th><th>Attendance</th></tr></thead><tbody>' +
+        s.history.map(function(e) { return row(e.year, e); }).join('') +
+        row(null, { attn: s.attendance.attnPct, absences: s.attendance.totalAbs || null, elaGrowth: toFinNum(s.assessments.DIBELS.scoreDelta), mathGrowth: toFinNum(s.assessments.IXL.scoreDelta) }) +
+      '</tbody></table></div>';
   }
 
   function getGradeHomeroomMap() {
@@ -5194,6 +5420,7 @@
         buildTargetCard('DIBELS 8th Edition Composite & Target Runway', s.assessments.DIBELS, 'DIBELS') +
         buildTargetCard('IXL Diagnostic & Grade-Level Runway', s.assessments.IXL, 'IXL') +
         buildPhonicsCard(s) +
+        buildHistoryCard(s) +
       '</div>' +
 
       '<div style="display:flex;justify-content:flex-end;">' +
@@ -5217,6 +5444,15 @@
       'DIBELS EOY Test Outlook','IXL EOY Test Outlook',
       'CP MOY S','CP MOY #','Phonics Next Skill'
     ];
+    const HISTORY_FIELDS = [['elaBoy', 'ELA BOY'], ['elaMoy', 'ELA MOY'], ['elaEoy', 'ELA EOY'], ['elaGrowth', 'ELA Growth'], ['mathBoy', 'Math BOY'], ['mathMoy', 'Math MOY'],
+      ['mathEoy', 'Math EOY'], ['mathGrowth', 'Math Growth'], ['attn', 'Attn %'], ['absences', 'Absences']];
+    const histCols = [];
+    getHistoryYears().forEach(function(y) {
+      HISTORY_FIELDS.forEach(function(f) { if (DATA.historyColumns.cols[y][f[0]]) histCols.push({ year: y, key: f[0], label: y + ' ' + f[1] }); });
+    });
+    histCols.forEach(function(c) { headers.push(c.label); });
+    const trendYear = getHistoryYear();
+    if (trendYear) headers.push('DIBELS Trend ' + trendYear + ' to Now', 'IXL Trend ' + trendYear + ' to Now');
     function q(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
     const rows = [headers.map(q).join(',')];
     FILTERED.forEach(function(s) {
@@ -5230,7 +5466,8 @@
         i.boyLevel, i.boyScore, i.moyLevel, i.moyScore, i.scoreDelta, iGroup, i.moyTarget, i.moyTargetDiff, i.ptsToEoyTarget, i.quadrant,
         isTestedGrade(s) ? getPassDef(getPassOutlook(d).id).label : '', isTestedGrade(s) ? getPassDef(getPassOutlook(i).id).label : '',
         s.phonics ? s.phonics.section : '', s.phonics ? s.phonics.score : '', phonicsNextSkill(s)
-      ].map(q).join(','));
+      ].concat(histCols.map(function(c) { return getHistoryEntry(s, c.year)[c.key]; }),
+        trendYear ? [getTrend(s, 'DIBELS').label, getTrend(s, 'IXL').label] : []).map(q).join(','));
     });
     downloadCsv(rows, 'MOY_Growth_To_Target.csv');
   }
@@ -5354,6 +5591,12 @@
         homeroom: r.hr,
         tutoring: idx % 3 !== 0,
         tutoringRaw: (idx % 3 !== 0) ? 'Yes' : '#N/A',
+        history: idx % 6 === 5 ? [] : [{
+          year: '25-26',
+          elaBoy: getLevels('DIBELS')[idx % 3], elaMoy: getLevels('DIBELS')[(idx + 1) % 4], elaGrowth: ['Well Above Average', 'Average', 'Below Average'][idx % 3],
+          mathBoy: getLevels('IXL')[(idx + 1) % 4], mathMoy: getLevels('IXL')[(idx * 3) % 4], mathGrowth: (idx % 7) * 20 - 30,
+          attn: 86 + idx % 13, absences: 16 - idx % 13
+        }],
         phonics: [['PASS', 'PASS'], ['E', '9'], ['G', '11'], ['I', '7'], ['L', '16'], ['H', '10'], ['', '']].map(function(p) { return { section: p[0], score: p[1] }; })[idx % 7],
         mathScore: r.iMoy,
         mathLevel: r.iMoy >= 210 ? 'On grade' : (r.iMoy >= 160 ? 'Below grade' : 'Far below grade'),
@@ -5374,6 +5617,7 @@
       availableTabs: ['Preview Sample Data'],
       asOfDate: '2026-01-20',
       hasGradesPopulated: true,
+      historyColumns: { years: ['25-26'], ignored: [], cols: { '25-26': { elaBoy: 1, elaMoy: 1, elaGrowth: 1, mathBoy: 1, mathMoy: 1, mathGrowth: 1, attn: 1, absences: 1 } } },
       students: students,
       demographics: null
     };

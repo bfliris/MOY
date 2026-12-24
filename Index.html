@@ -480,6 +480,30 @@
     }
     .pace-stu-row:hover { border-color: var(--brand); background: #fff; }
 
+    .cmp-picks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cmp-pick {
+      display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; cursor: pointer;
+      border: 1px solid var(--border); border-radius: 9px; background: #fff; font-size: 12.5px; font-weight: 700;
+    }
+    .cmp-pick.is-on { border-color: var(--brand); background: var(--brand-soft); }
+    .cmp-pick input { accent-color: var(--brand); width: 15px; height: 15px; margin: 0; }
+    .cmp-scroll { overflow-x: auto; }
+    .cmp-table { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+    .cmp-table th, .cmp-table td { padding: 9px 11px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+    .cmp-table thead th { font-size: 13px; border-bottom: 2px solid var(--border); overflow-wrap: anywhere; }
+    .cmp-table .cmp-metric { width: 220px; font-weight: 700; position: sticky; left: 0; background: #fff; }
+    .cmp-table .cmp-all { background: #f8fafc; border-left: 2px solid var(--border); }
+    .cmp-table .cmp-section th { padding: 13px 11px 5px; font-size: 11.5px; font-weight: 800; color: var(--brand); border-bottom: 1px solid var(--border); }
+    .cmp-note { font-size: 11.5px; font-weight: 500; color: var(--muted); }
+    .cmp-val { font-size: 16px; font-weight: 800; }
+    .cmp-bar { position: relative; height: 6px; margin: 5px 0 3px; border-radius: 999px; background: #e2e8f0; }
+    .cmp-bar > i { display: block; height: 100%; border-radius: 999px; background: #64748b; }
+    .cmp-bar > b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #0f172a; }
+    .cmp-mix { display: grid; grid-template-columns: 170px 42px 1fr 58px; gap: 4px 10px; align-items: center; font-size: 12px; }
+    .cmp-mix .stacked-track { height: 22px; }
+    .cmp-mix .stacked-seg { cursor: default; }
+    .cmp-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 11.5px; font-weight: 700; margin-bottom: 12px; }
+
     .clean-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
     .clean-table th {
       text-align: left; padding: 9px 10px; font-size: 11px; font-weight: 700;
@@ -947,6 +971,21 @@
       .pace-roster { max-height: none !important; overflow: visible !important; }
       .pace-col { break-inside: avoid; page-break-inside: avoid; }
       .triage-card { break-inside: avoid; page-break-inside: avoid; }
+      /* Teacher comparison: fit all columns on the page and keep rows whole */
+      .cmp-scroll { overflow: visible; }
+      .cmp-controls { display: none !important; }
+      .card:has(> .cmp-scroll) { padding: 9px 12px !important; break-inside: auto !important; }
+      .cmp-table { font-size: 10px; min-width: 0 !important; }
+      .cmp-table th, .cmp-table td { padding: 3px 6px; }
+      .cmp-table .cmp-metric { width: 24%; position: static; }
+      .cmp-table .cmp-section th { padding: 7px 6px 3px; font-size: 9.5px; break-after: avoid; }
+      .cmp-table thead th { font-size: 10.5px; }
+      .cmp-table tr { break-inside: avoid; }
+      .cmp-val { font-size: 12px; line-height: 1.2; }
+      .cmp-bar { height: 5px; margin: 3px 0 2px; }
+      .cmp-note { font-size: 8.5px; }
+      .cmp-mix { grid-template-columns: 120px 32px 1fr 44px; }
+      .cmp-bar, .cmp-bar > *, .stacked-seg { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       /* All outlook groups side by side, starting on a fresh page */
       .pace-board.pass-board { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) !important; gap: 7px; }
       .pass-board .pace-col { padding: 7px; }
@@ -1054,6 +1093,10 @@
           <span>&#127919; EOY Test Outlook</span>
           <span class="nav-pill" id="pill_TEST_OUTLOOK">0</span>
         </button>
+        <button class="nav-btn" id="nav_TEACHER_COMPARE" onclick="setView('TEACHER_COMPARE')">
+          <span>&#8646; Teacher Comparison</span>
+          <span class="nav-pill" id="pill_TEACHER_COMPARE">—</span>
+        </button>
         <button class="nav-btn" id="nav_TUTORING_GROUPS" onclick="setView('TUTORING_GROUPS')">
           <span>&#128218; Tutoring Groups</span>
           <span class="nav-pill" id="pill_TUTORING_GROUPS">0</span>
@@ -1148,6 +1191,7 @@
     growthGroupFilter: 'ALL',  // 'ALL' | 'FASTER' | 'ADEQUATE' | 'LAGGING' | 'NONE_BACKWARD' | 'INCOMPLETE'
     passGroupFilter: 'ALL',    // 'ALL' | 'ON_TRACK' | 'SLOWING' | 'PUSH' | 'FAR' | 'NONE'
     passAllGrades: false,      // false = state-tested grades only
+    compareHidden: {},         // grade -> homerooms unchecked on Teacher Comparison
     attnQuadFilter: null,
     demoDim: 'race',
     showGoalRef: false,
@@ -1441,24 +1485,23 @@
     applyFilters();
   }
 
+  function passesProgramFilters(s) {
+    if (!s.demographics) return true;
+    return [['fSped', 'sped'], ['fEl', 'el'], ['fKai', 'kaiapuni'], ['f504', 'plan504']].every(function(p) {
+      const v = document.getElementById(p[0]).value;
+      return v === 'ALL' || s.demographics[p[1]] === v;
+    });
+  }
+
   function applyFilters() {
     const g = document.getElementById('fGrade').value;
     const hr = document.getElementById('fHomeroom').value;
-    const sped = document.getElementById('fSped').value;
-    const el = document.getElementById('fEl').value;
-    const kai = document.getElementById('fKai').value;
-    const p504 = document.getElementById('f504').value;
     const q = document.getElementById('fSearch').value.trim().toLowerCase();
 
     FILTERED = DATA.students.filter(function(s) {
       if (g !== 'ALL' && s.grade !== g) return false;
       if (hr !== 'ALL' && s.homeroom !== hr) return false;
-      if (s.demographics) {
-        if (sped !== 'ALL' && s.demographics.sped !== sped) return false;
-        if (el !== 'ALL' && s.demographics.el !== el) return false;
-        if (kai !== 'ALL' && s.demographics.kaiapuni !== kai) return false;
-        if (p504 !== 'ALL' && s.demographics.plan504 !== p504) return false;
-      }
+      if (!passesProgramFilters(s)) return false;
       if (q && (s.name + ' ' + s.student_key + ' row ' + s.sheetRow).toLowerCase().indexOf(q) === -1) return false;
       return true;
     });
@@ -1679,10 +1722,18 @@
       subjCtrl.title = dimSubj ? 'Both DIBELS and IXL are included together in this view' : 'Switch Assessment';
     }
 
-    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
+    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TEACHER_COMPARE', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
       const el = document.getElementById('nav_' + v);
       if (el) el.className = (STATE.view === v) ? 'nav-btn active' : 'nav-btn';
     });
+
+    // Teacher Comparison always covers whole homerooms in one grade, so these two filters don't apply there
+    const isCompare = STATE.view === 'TEACHER_COMPARE';
+    const cmpGrade = getCompareGrade();
+    document.getElementById('fHomeroom').disabled = isCompare;
+    document.getElementById('fSearch').disabled = isCompare;
+    document.getElementById('nav_TEACHER_COMPARE').style.display = cmpGrade ? '' : 'none';
+    document.getElementById('pill_TEACHER_COMPARE').textContent = cmpGrade ? 'Gr ' + cmpGrade : '—';
 
     const tutoringCount = FILTERED.filter(function(s) { return s.tutoring === true; }).length;
 
@@ -1698,8 +1749,9 @@
     document.getElementById('pill_PARENT_REPORTS').textContent = FILTERED.length;
     document.getElementById('pill_PRINTING').textContent = printHomerooms.length + ' HR';
 
-    const selGrade = document.getElementById('fGrade').value;
-    const selHr = document.getElementById('fHomeroom').value;
+    const selGrade = isCompare && cmpGrade ? cmpGrade : document.getElementById('fGrade').value;
+    const selHr = isCompare ? 'Teacher Comparison' : document.getElementById('fHomeroom').value;
+    const bannerN = isCompare && cmpGrade ? getCompareStudents(cmpGrade).length : FILTERED.length;
     const printHdrTheme = STATE.subject === 'IXL' ? 'pkt-hdr is-ixl' : 'pkt-hdr is-dibels';
     const printSubjBadge = STATE.subject === 'IXL' ? 'IXL Diagnostic' : 'DIBELS 8th Edition';
     let html = '<div class="print-only-banner ' + printHdrTheme + '">' +
@@ -1710,11 +1762,11 @@
       '<div class="pkt-meta">' +
         '<div class="pkt-corner-label">' + esc(STATE.subject) + '</div>' +
         '<div>Grade: <strong>' + esc(selGrade) + '</strong> \u2022 Homeroom: <strong>' + esc(selHr) + '</strong></div>' +
-        '<div>n = ' + FILTERED.length + ' \u2022 As of ' + esc(DATA.asOfDate) + '</div>' +
+        '<div>n = ' + bannerN + ' \u2022 As of ' + esc(DATA.asOfDate) + '</div>' +
       '</div>' +
     '</div>';
 
-    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING') {
+    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING' && !isCompare) {
       html += renderTargetReferenceBanner();
       // Test Outlook covers tested grades only, so all-grade KPIs above it would not match its counts
       if (STATE.view !== 'TEST_OUTLOOK') html += renderHeroKpis(hold, mondayItems);
@@ -1725,6 +1777,7 @@
     else if (STATE.view === 'GROWTH_MAP') html += renderGrowthMap();
     else if (STATE.view === 'GROWTH_GROUPS') html += renderGrowthGroups();
     else if (STATE.view === 'TEST_OUTLOOK') html += renderTestOutlook();
+    else if (isCompare) html += renderTeacherCompare();
     else if (STATE.view === 'TUTORING_GROUPS') html += renderTutoringGroups();
     else if (STATE.view === 'ACCESS_ATTENDANCE') html += renderAccessAttendance();
     else if (STATE.view === 'PARENT_REPORTS') html += renderParentReports();
@@ -3630,6 +3683,262 @@
 
   /* ==================== VIEW 7: HOMEROOM TEACHER PDF PACKET PRINTING ==================== */
 
+  /* ==================== VIEW 4B: TEACHER COMPARISON ==================== */
+
+  const COMPARE_SMALL_N = 10;
+
+  /**
+   * The grade being compared: the Grade filter when it is set, otherwise the first grade with two or more
+   * homerooms. Null when this user has no such grade. Only uses students the server sent, so role limits hold.
+   */
+  function getCompareGrade() {
+    const map = getGradeHomeroomMap();
+    const usable = Object.keys(map).filter(function(g) { return map[g].length > 1; })
+      .sort(function(a, b) { return gradeRank(a) - gradeRank(b); });
+    if (!usable.length) return null;
+    const sel = document.getElementById('fGrade').value;
+    return sel !== 'ALL' && map[sel] ? sel : usable[0];
+  }
+
+  function getCompareStudents(grade) {
+    return DATA.students.filter(function(s) { return s.grade === grade && passesProgramFilters(s); });
+  }
+
+  function setCompareGrade(g) {
+    document.getElementById('fGrade').value = g;
+    onGradeChange();
+    const el = document.getElementById('cmpGrade');
+    if (el) el.focus();
+  }
+
+  function toggleCompareHomeroom(grade, homeroom, inputId) {
+    const hidden = STATE.compareHidden[grade] || [];
+    STATE.compareHidden[grade] = hidden.indexOf(homeroom) === -1
+      ? hidden.concat(homeroom)
+      : hidden.filter(function(h) { return h !== homeroom; });
+    render();
+    const el = document.getElementById(inputId);
+    if (el) el.focus();
+  }
+
+  function setAllCompareHomerooms(grade, show) {
+    STATE.compareHidden[grade] = show ? [] : getGradeHomeroomMap()[grade].map(function(x) { return x.homeroom; });
+    render();
+  }
+
+  /** One group of students summarized for the comparison. Rates are {num, den}; den counts only students with the needed scores. */
+  function getCompareStats(arr, subj) {
+    const t = summarizeScope(arr, subj);
+    const st = { n: arr.length, both: t.both, moyAt: { num: t.moyAt, den: t.moyTested }, hold: { num: t.held, den: t.holdDenom } };
+    const boyAt = { num: 0, den: 0 }, reached = { num: 0, den: 0 }, pace = { num: 0, den: 0 };
+    const track = { num: 0, den: 0 }, push = { num: 0, den: 0 }, chronic = { num: 0, den: 0 };
+    const gains = [], expected = [], moyScores = [], attn = [];
+    st.paceCounts = {};
+    arr.forEach(function(s) {
+      const a = s.assessments[subj];
+      if (a.boyHasScore) { boyAt.den++; if (a.boyAtBenchmark) boyAt.num++; }
+      if (a.boyHasScore && a.moyHasScore && !a.boyAtBenchmark) { reached.den++; if (a.moyAtBenchmark) reached.num++; }
+      if (toFinNum(a.moyScore) !== null) moyScores.push(toFinNum(a.moyScore));
+      const gain = toFinNum(a.scoreDelta), exp = toFinNum(a.expectedMoyRise);
+      if (gain !== null) { gains.push(gain); if (exp !== null) expected.push(exp); }
+      const pid = getPaceGroupId(a, subj);
+      st.paceCounts[pid] = (st.paceCounts[pid] || 0) + 1;
+      if (pid !== 'INCOMPLETE') { pace.den++; if (pid === 'FASTER' || pid === 'ADEQUATE') pace.num++; }
+      const oid = getPassOutlook(a).id;
+      if (oid !== 'NONE') {
+        track.den++; push.den++;
+        if (oid === 'ON_TRACK') track.num++;
+        if (oid === 'PUSH' || oid === 'SLOWING') push.num++;
+      }
+      const pct = toFinNum(s.attendance.attnPct);
+      if (pct !== null) { attn.push(pct); chronic.den++; if (s.attendance.chronicAbsent) chronic.num++; }
+    });
+    function avg(v) { return v.length ? v.reduce(function(x, y) { return x + y; }, 0) / v.length : null; }
+    st.boyAt = boyAt; st.reached = reached; st.pace = pace; st.track = track; st.push = push; st.chronic = chronic;
+    st.near = { num: t.near, den: t.moyTested };
+    st.avgMoy = avg(moyScores); st.moyN = moyScores.length;
+    st.avgGain = avg(gains); st.gainN = gains.length; st.avgExpected = avg(expected);
+    st.avgAttn = avg(attn); st.attnN = attn.length;
+    return st;
+  }
+
+  /** Comparison rows. rate = share of students with a bar; value = plain number. */
+  function getCompareMetrics(grade) {
+    const out = [
+      { section: 'Where the class started' },
+      { label: 'Met BOY goal', note: 'Of students with a BOY score', rate: 'boyAt' },
+      { section: 'Growth since fall' },
+      { label: 'Average gain', note: 'Compared with the typical BOY\u2192MOY rise', value: 'avgGain', count: 'gainN', signed: true },
+      { label: 'Growing as expected or faster', note: 'Of students with BOY and MOY scores', rate: 'pace' },
+      { label: 'Reached goal since BOY', note: 'Of students below the goal at BOY', rate: 'reached' },
+      { label: 'Stayed at goal', note: 'Core holding: of students at the goal at BOY', rate: 'hold' },
+      { section: 'Where the class is now' },
+      { label: 'Met MOY goal', note: 'Of students with a MOY score', rate: 'moyAt' },
+      { label: 'Average MOY score', note: '', value: 'avgMoy', count: 'moyN' },
+      { label: 'Near the MOY goal', note: 'Just below it, of students with a MOY score', rate: 'near' }
+    ];
+    if (TESTED_GRADES.indexOf(grade) !== -1) {
+      out.push({ section: 'End-of-year test outlook (estimate)' },
+        { label: 'On track to pass', note: 'Of students with an estimate', rate: 'track' },
+        { label: 'Needs a push', note: 'Growth slowing or within reach', rate: 'push' });
+    }
+    out.push({ section: 'Attendance' },
+      { label: 'Average attendance', note: '', value: 'avgAttn', count: 'attnN', suffix: '%' },
+      { label: 'Chronically absent', note: 'Of students with attendance data', rate: 'chronic' });
+    return out;
+  }
+
+  function comparePct(r) {
+    return r.den ? Math.round((r.num / r.den) * 100) : null;
+  }
+
+  function compareNumber(m, st) {
+    const v = st[m.value];
+    if (v === null) return '\u2014';
+    const r = Math.round(v * 10) / 10;
+    return (m.signed && r >= 0 ? '+' : '') + r + (m.suffix || '');
+  }
+
+  function compareOverallLabel(grade) {
+    return DATA.user.role === 'teacher' ? 'Your homerooms combined' : 'Grade ' + grade + ' overall';
+  }
+
+  /** Homerooms in the grade with their stats, plus the whole-grade reference, which ignores the checkboxes. */
+  function getCompareData(grade) {
+    const subj = STATE.subject, students = getCompareStudents(grade), hidden = STATE.compareHidden[grade] || [];
+    const rooms = getGradeHomeroomMap()[grade].map(function(x) {
+      const arr = students.filter(function(s) { return s.homeroom === x.homeroom; });
+      return { homeroom: x.homeroom, n: arr.length, shown: hidden.indexOf(x.homeroom) === -1, students: arr, st: getCompareStats(arr, subj) };
+    });
+    return { rooms: rooms, shown: rooms.filter(function(r) { return r.shown; }), all: { homeroom: compareOverallLabel(grade), students: students, st: getCompareStats(students, subj) } };
+  }
+
+  function renderTeacherCompare() {
+    const subj = STATE.subject, grade = getCompareGrade();
+    if (!grade) return '<div class="card">Comparing teachers needs a grade with at least two homerooms you can view.</div>';
+    const data = getCompareData(grade), map = getGradeHomeroomMap();
+    const goals = DATA.benchmarkGoals && DATA.benchmarkGoals[subj] ? DATA.benchmarkGoals[subj][grade] : null;
+
+    const gradeSelect = '<label style="font-size:12.5px;font-weight:700;">Grade level ' +
+      '<select id="cmpGrade" class="select-pill" onchange="setCompareGrade(this.value)">' +
+        Object.keys(map).sort(function(a, b) { return gradeRank(a) - gradeRank(b); }).map(function(g) {
+          return '<option value="' + esc(g) + '"' + (g === grade ? ' selected' : '') + '>Grade ' + esc(g) + ' (' + map[g].length + ' homeroom' + (map[g].length === 1 ? '' : 's') + ')</option>';
+        }).join('') +
+      '</select></label>';
+    const picks = data.rooms.map(function(r, i) {
+      const id = 'cmpHr_' + i;
+      return '<label class="cmp-pick' + (r.shown ? ' is-on' : '') + '"><input type="checkbox" id="' + id + '"' + (r.shown ? ' checked' : '') +
+        ' onchange="toggleCompareHomeroom(' + jsArg(grade) + ',' + jsArg(r.homeroom) + ',\'' + id + '\')">' + esc(r.homeroom) +
+        ' <span class="cmp-note">' + r.n + '</span></label>';
+    }).join('');
+
+    let html = '<div class="card cmp-controls">' +
+      '<div class="card-header"><div>' +
+        '<h2 class="card-title">Teacher Comparison (' + esc(subj) + ' \u2022 Grade ' + esc(grade) + ')</h2>' +
+        '<p class="card-subtitle">' + (goals ? 'Grade ' + esc(grade) + ' goals: BOY ' + goals.BOY.core + ', MOY ' + goals.MOY.core + ', EOY ' + goals.EOY.core + '. ' : '') +
+          'Classes start the year in different places, so read results alongside the starting point and class size.</p>' +
+      '</div><button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print Comparison</button></div>' +
+      '<div class="cmp-picks no-print">' + gradeSelect +
+        '<button class="btn btn-ghost" onclick="setAllCompareHomerooms(' + jsArg(grade) + ',true)">Check all</button>' +
+        '<button class="btn btn-ghost" onclick="setAllCompareHomerooms(' + jsArg(grade) + ',false)">Uncheck all</button>' + picks +
+      '</div></div>';
+
+    if (!data.shown.length) {
+      return html + '<div class="card" style="text-align:center;padding:30px;color:var(--muted);">Check at least one teacher to see results.</div>';
+    }
+    return html + buildCompareTable(grade, data) + buildCompareMixes(subj, data);
+  }
+
+  function buildCompareTable(grade, data) {
+    const cols = data.shown.concat([data.all]);
+    function cell(m, c) {
+      const cls = c === data.all ? ' class="cmp-all"' : '';
+      if (m.rate) {
+        const r = c.st[m.rate], pct = comparePct(r), ref = comparePct(data.all.st[m.rate]);
+        if (pct === null) return '<td' + cls + '><span class="cmp-note">No students to count</span></td>';
+        return '<td' + cls + '><span class="cmp-val">' + pct + '%</span>' +
+          '<div class="cmp-bar"><i style="width:' + pct + '%;"></i>' + (c !== data.all && ref !== null ? '<b style="left:calc(' + ref + '% - 1px);"></b>' : '') + '</div>' +
+          '<span class="cmp-note">' + r.num + ' of ' + r.den + '</span></td>';
+      }
+      const extra = m.value === 'avgGain' && c.st.avgGain !== null && c.st.avgExpected !== null
+        ? 'typical +' + Math.round(c.st.avgExpected * 10) / 10 : (c.st[m.count] + ' student' + (c.st[m.count] === 1 ? '' : 's'));
+      return '<td' + cls + '><span class="cmp-val">' + compareNumber(m, c.st) + '</span><div class="cmp-note">' + extra + '</div></td>';
+    }
+    const head = '<tr><th class="cmp-metric" scope="col">Measure</th>' + cols.map(function(c) {
+      const missing = c.st.n - c.st.both;
+      return '<th scope="col"' + (c === data.all ? ' class="cmp-all"' : '') + '>' + esc(c.homeroom) +
+        '<div class="cmp-note">' + c.st.n + ' student' + (c.st.n === 1 ? '' : 's') + (missing ? ', ' + missing + ' missing a score' : '') + '</div>' +
+        (c !== data.all && c.st.both < COMPARE_SMALL_N ? '<div class="cmp-note" style="color:#b45309;font-weight:700;">Small group: one student can shift results a lot</div>' : '') + '</th>';
+    }).join('') + '</tr>';
+    const body = getCompareMetrics(grade).map(function(m) {
+      if (m.section) return '<tr class="cmp-section"><th colspan="' + (cols.length + 1) + '" scope="colgroup">' + esc(m.section) + '</th></tr>';
+      return '<tr><th class="cmp-metric" scope="row">' + esc(m.label) + (m.note ? '<div class="cmp-note">' + esc(m.note) + '</div>' : '') + '</th>' +
+        cols.map(function(c) { return cell(m, c); }).join('') + '</tr>';
+    }).join('');
+    return '<div class="card"><h2 class="card-title">Key Measures by Teacher (' + esc(STATE.subject) + ' \u2022 Grade ' + esc(grade) + ')</h2>' +
+      '<p class="card-subtitle" style="margin-bottom:8px;">The black line on each bar marks ' + esc(data.all.homeroom) + ', which includes unchecked teachers. Classes start in different places, so compare growth as well as goals met.</p>' +
+      '<div class="cmp-scroll"><table class="cmp-table" style="min-width:' + (220 + cols.length * 125) + 'px;"><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div></div>';
+  }
+
+  function buildCompareMixes(subj, data) {
+    const rows = data.shown.concat([data.all]);
+    const tiers = (subj === 'DIBELS'
+      ? ['Well Below Benchmark', 'Below Benchmark', 'At Benchmark', 'Above Benchmark']
+      : ['Far below grade', 'Below grade', 'On grade', 'Above grade']
+    ).map(function(l, i) { return { id: l, label: l, color: ['#dc2626', '#b45309', '#15803d', '#0284c7'][i] }; });
+    const paces = GROWTH_PACE_DEFS.slice().reverse().map(function(d) { return { id: d.id, label: d.label, color: d.color }; });
+
+    function legend(defs) {
+      return '<div class="cmp-legend">' + defs.map(function(d) {
+        return '<span style="color:' + d.color + ';">&#9632; ' + esc(d.label) + '</span>';
+      }).join('') + '</div>';
+    }
+    function bar(defs, counts, tag, name) {
+      const tot = defs.reduce(function(sum, d) { return sum + (counts[d.id] || 0); }, 0);
+      return '<strong style="overflow-wrap:anywhere;">' + esc(name) + '</strong><span class="cmp-note">' + tag + '</span><div class="stacked-track">' + defs.map(function(d) {
+        const c = counts[d.id] || 0, pct = Math.round((c / (tot || 1)) * 100);
+        return c ? '<div class="stacked-seg" title="' + esc(d.label) + ': ' + c + ' of ' + tot + ' (' + pct + '%)" style="width:' + ((c / tot) * 100).toFixed(2) + '%;background:' + d.color + ';">' + (pct >= 8 ? pct + '%' : '') + '</div>' : '';
+      }).join('') + '</div><span class="cmp-note">n = ' + tot + '</span>';
+    }
+    function tierCounts(arr, key) {
+      const c = {};
+      arr.forEach(function(s) { const l = s.assessments[subj][key]; c[l] = (c[l] || 0) + 1; });
+      return c;
+    }
+    return '<div class="card"><h2 class="card-title">Benchmark Levels, BOY and MOY</h2>' +
+      '<p class="card-subtitle" style="margin-bottom:8px;">Share of tested students at each level.</p>' + legend(tiers) +
+      '<div class="cmp-mix">' + rows.map(function(r) {
+        return bar(tiers, tierCounts(r.students, 'boyLevel'), 'BOY', r.homeroom) + bar(tiers, tierCounts(r.students, 'moyLevel'), 'MOY', '');
+      }).join('') + '</div></div>' +
+      '<div class="card"><h2 class="card-title">Growth Groups</h2>' +
+      '<p class="card-subtitle" style="margin-bottom:8px;">Share of students in each group from the Growth Groups tab.</p>' + legend(paces) +
+      '<div class="cmp-mix">' + rows.map(function(r) { return bar(paces, r.st.paceCounts, '', r.homeroom); }).join('') + '</div></div>';
+  }
+
+  /** Same measures as the table: one row per checked teacher plus the grade. */
+  function exportCompareCsv() {
+    const grade = getCompareGrade();
+    if (!grade) return;
+    const data = getCompareData(grade);
+    if (!data.shown.length) return;
+    const metrics = getCompareMetrics(grade).filter(function(m) { return !m.section; });
+    function q(v) { return '"' + String(v).replace(/"/g, '""') + '"'; }
+    const headers = ['Grade', 'Homeroom', 'Assessment', 'Students', 'With BOY and MOY Scores'];
+    metrics.forEach(function(m) {
+      if (m.rate) headers.push(m.label + ' %', m.label + ' (count)', m.label + ' (out of)');
+      else headers.push(m.label);
+    });
+    const rows = [headers.map(q).join(',')].concat(data.shown.concat([data.all]).map(function(c) {
+      const row = [grade, c.homeroom, STATE.subject, c.st.n, c.st.both];
+      metrics.forEach(function(m) {
+        if (m.rate) { const p = comparePct(c.st[m.rate]); row.push(p === null ? '' : p, c.st[m.rate].num, c.st[m.rate].den); }
+        else row.push(c.st[m.value] === null ? '' : Math.round(c.st[m.value] * 10) / 10);
+      });
+      return row.map(q).join(',');
+    }));
+    downloadCsv(rows, 'Teacher_Comparison_Grade_' + sanitizeFilenamePart(grade) + '_' + STATE.subject + '.csv');
+  }
+
   function getGradeHomeroomMap() {
     const map = {};
     if (!DATA || !DATA.students) return map;
@@ -4899,6 +5208,7 @@
   }
 
   function exportCsv() {
+    if (STATE.view === 'TEACHER_COMPARE') { exportCompareCsv(); return; }
     if (!FILTERED.length) return;
     const headers = [
       'Sheet Row','Student ID','Name','Grade','Homeroom','Attn % YTD','Unexcused Absences','Total Absences',
@@ -4922,10 +5232,14 @@
         s.phonics ? s.phonics.section : '', s.phonics ? s.phonics.score : '', phonicsNextSkill(s)
       ].map(q).join(','));
     });
+    downloadCsv(rows, 'MOY_Growth_To_Target.csv');
+  }
+
+  function downloadCsv(rows, filename) {
     const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'MOY_Growth_To_Target.csv';
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

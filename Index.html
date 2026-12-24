@@ -436,9 +436,14 @@
       gap: 16px;
       align-items: start;
     }
-    .pace-board.is-three { grid-template-columns: repeat(3, 1fr); }
-    @media (max-width: 1180px) { .pace-board.is-three { grid-template-columns: repeat(2, 1fr); } }
-    @media (max-width: 980px) { .pace-board, .pace-board.is-three { grid-template-columns: 1fr; } }
+    /* Test Outlook board: every group side by side, full rosters with no inner scrolling */
+    .pace-board.pass-board { grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 12px; }
+    .pass-board .pace-col { padding: 11px 11px 12px; }
+    .pass-board .pace-roster { max-height: none; overflow: visible; padding-right: 0; gap: 5px; }
+    .pass-board .pace-stu-row { padding: 5px 8px; display: block; font-size: 12.5px; }
+    .pass-line { display: flex; justify-content: space-between; gap: 8px; }
+    .pass-sub { font-size: 11px; color: var(--muted); }
+    @media (max-width: 980px) { .pace-board { grid-template-columns: 1fr; } }
     .pace-col {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -942,6 +947,14 @@
       .pace-roster { max-height: none !important; overflow: visible !important; }
       .pace-col { break-inside: avoid; page-break-inside: avoid; }
       .triage-card { break-inside: avoid; page-break-inside: avoid; }
+      /* All outlook groups side by side, starting on a fresh page */
+      .pace-board.pass-board { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)) !important; gap: 7px; }
+      .pass-board .pace-col { padding: 7px; }
+      .pass-board .pace-stu-row { padding: 3px 5px; font-size: 10.5px; }
+      .pass-sub { font-size: 9px; }
+      .card:has(> .pass-board) { break-before: page; page-break-before: always; }
+      .pass-board .pace-col, .card:has(> .pass-board) { break-inside: auto !important; page-break-inside: auto !important; }
+      .pass-board .pace-stu-row { break-inside: avoid; page-break-inside: avoid; }
 
       /* Standard dashboard print header (hidden when printing parent letters or teacher packets) */
       body:not(.parent-print-mode):not(.teacher-packet-print-mode) .print-only-banner {
@@ -2644,7 +2657,7 @@
   }
 
   function buildTestOutlookBoard(items, buckets, subj, otherSubj) {
-    const chips = [{ id: 'ALL', label: 'On Track + Needs a Push', cnt: PASS_FOCUS_IDS.reduce(function(n, id) { return n + buckets[id].length; }, 0) }]
+    const chips = [{ id: 'ALL', label: 'All Groups', cnt: items.length }]
       .concat(PASS_DEFS.map(function(d) { return { id: d.id, label: d.label, cnt: buckets[d.id].length }; }))
       .map(function(c) {
         return '<button class="filter-chip' + (STATE.passGroupFilter === c.id ? ' active' : '') + '" onclick="STATE.passGroupFilter=\'' + c.id + '\';render();">' +
@@ -2653,24 +2666,22 @@
 
     const showAll = STATE.passGroupFilter === 'ALL';
     const cols = PASS_DEFS.filter(function(d) {
-      return showAll ? PASS_FOCUS_IDS.indexOf(d.id) !== -1 : d.id === STATE.passGroupFilter;
+      // The no-estimate group only appears when someone is in it
+      return showAll ? (d.id !== 'NONE' || buckets.NONE.length > 0) : d.id === STATE.passGroupFilter;
     }).map(function(def) {
       const rows = buckets[def.id].map(function(it) {
         const s = it.s, a = it.a, o = it.o;
         const other = getPassDef(getPassOutlook(s.assessments[otherSubj]).id);
         const moy = toFinNum(a.moyScore);
-        return '<div class="pace-stu-row" onclick="openDrawer(' + s.sheetRow + ')">' +
-          '<div style="min-width:0;">' +
-            '<div style="font-weight:750;color:var(--text);">' + esc(s.name) +
-              (s.attendance.chronicAbsent ? ' <span class="tier-pill t-inten" style="font-size:10px;">Attn ' + esc(fmtAttn(s.attendance.attnPct)) + '</span>' : '') + '</div>' +
-            '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + ' \u2022 MOY <strong>' + (moy !== null ? moy : '—') + '</strong></div>' +
-            (o.id !== 'NONE' ? '<div style="font-size:11.5px;color:var(--text-2);">' + esc(passNeedText(o)) + '</div>' : '') +
-            '<div style="font-size:11px;color:var(--muted);">' + esc(otherSubj) + ': ' + esc(other.label) + '</div>' +
-          '</div>' +
-          (o.id === 'NONE' ? '' : '<div style="text-align:right;white-space:nowrap;flex-shrink:0;">' +
-            '<div style="font-size:10.5px;color:var(--muted);">Projected EOY</div>' +
-            '<div style="font-weight:800;color:' + def.color + ';">' + (o.projected !== null ? o.projected + ' (' + fmtSigned(o.margin) + ')' : 'No BOY') + '</div>' +
-          '</div>') +
+        // Two compact lines per student so whole groups fit on screen; the row tooltip spells everything out
+        const tip = (o.id !== 'NONE' ? passNeedText(o) + '. ' : '') + otherSubj + ': ' + other.label;
+        return '<div class="pace-stu-row" title="' + esc(tip) + '" onclick="openDrawer(' + s.sheetRow + ')">' +
+          '<div class="pass-line"><span style="font-weight:750;color:var(--text);">' + esc(s.name) + '</span>' +
+            (o.id === 'NONE' ? '' : '<strong style="color:' + def.color + ';white-space:nowrap;">' + (o.projected !== null ? o.projected + ' (' + fmtSigned(o.margin) + ')' : 'No BOY') + '</strong>') + '</div>' +
+          '<div class="pass-line pass-sub"><span>Gr ' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + ' \u2022 ' + (moy !== null ? moy : '—') +
+              ' \u2022 <span style="white-space:nowrap;">' + esc(otherSubj) + ' <span style="color:' + other.color + ';">' + other.icon + '</span></span>' +
+              (s.attendance.chronicAbsent ? ' \u2022 <strong style="color:#b91c1c;white-space:nowrap;">' + esc(fmtAttn(s.attendance.attnPct)) + ' attn</strong>' : '') + '</span>' +
+            (o.id === 'NONE' ? '' : '<span style="white-space:nowrap;">' + (o.needPts === 0 ? 'goal met' : 'needs +' + o.needPts) + '</span>') + '</div>' +
         '</div>';
       }).join('');
 
@@ -2683,14 +2694,14 @@
       '</div>';
     }).join('');
 
-    const hidden = buckets.FAR.length + buckets.NONE.length;
     return '<div class="card"><div class="card-header"><div>' +
         '<h2 class="card-title">Test Outlook Groups (' + esc(subj) + ')</h2>' +
         '<p class="card-subtitle">"Within reach" means needing up to ' + getPassPushMaxPct() + '% of typical spring growth, or already growing fast enough to get there.' +
-          (showAll && hidden ? ' Not listed here: ' + buckets.FAR.length + ' needing intensive support and ' + buckets.NONE.length + ' with no estimate.' : '') + '</p>' +
+' Each student shows projected EOY score (vs. goal), points still needed, and MOY score. The symbol after ' + esc(otherSubj) + ' is their group there: ' +
+          PASS_DEFS.map(function(d) { return '<span style="white-space:nowrap;"><span style="color:' + d.color + ';">' + d.icon + '</span> ' + esc(d.label) + '</span>'; }).join(', ') + '.</p>' +
       '</div><button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print Groups</button></div>' +
       '<div class="chip-bar no-print">' + chips + '</div>' +
-      '<div class="pace-board' + (showAll ? ' is-three' : '') + '">' + cols + '</div>' +
+      '<div class="pace-board pass-board">' + cols + '</div>' +
     '</div>';
   }
 

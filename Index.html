@@ -503,6 +503,12 @@
     .cmp-mix .stacked-track { height: 22px; }
     .cmp-mix .stacked-seg { cursor: default; }
     .trend-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+    .gvp-table .stacked-track { height: 20px; min-width: 200px; }
+    .gvp-table .stacked-seg { cursor: inherit; }
+    .gvp-table tr.is-sel td { background: var(--brand-soft); }
+    .gvp-dot { cursor: pointer; }
+    .gvp-dot:focus { outline: none; }
+    .gvp-dot:focus circle { stroke: #0f172a; stroke-width: 3; }
     .hist-table td { white-space: nowrap; }
     .cmp-legend { display: flex; flex-wrap: wrap; gap: 5px 14px; font-size: 11.5px; font-weight: 700; margin-bottom: 12px; }
 
@@ -987,6 +993,14 @@
       .cmp-bar { height: 5px; margin: 3px 0 2px; }
       .cmp-note { font-size: 8.5px; }
       .cmp-mix { grid-template-columns: 120px 32px 1fr 44px; }
+      .stu-scroll { overflow: visible !important; }
+      .card:has(> .stu-scroll) { break-inside: auto !important; }
+      .stu-table { font-size: 9px; }
+      .stu-table td, .stu-table th { padding: 3px 4px !important; }
+      .stu-table th { font-size: 8px; letter-spacing: 0; }
+      .stu-table td span, .stu-table td div { font-size: 8px !important; }
+      .stu-table .tier-pill { padding: 1px 4px; }
+      .stu-table tr { break-inside: avoid; }
       .hist-table { font-size: 9.5px; }
       .hist-table td, .hist-table th { padding: 3px 4px !important; white-space: normal; }
       .hist-table tr { break-inside: avoid; }
@@ -1092,6 +1106,10 @@
         <button class="nav-btn" id="nav_GROWTH_MAP" onclick="setView('GROWTH_MAP')">
           <span>&#10022; Growth to Target</span>
           <span class="nav-pill" id="pill_GROWTH_MAP">—</span>
+        </button>
+        <button class="nav-btn" id="nav_GROWTH_PROF" onclick="setView('GROWTH_PROF')">
+          <span>&#8862; Growth vs. Proficiency</span>
+          <span class="nav-pill" id="pill_GROWTH_PROF">0</span>
         </button>
         <button class="nav-btn" id="nav_GROWTH_GROUPS" onclick="setView('GROWTH_GROUPS')">
           <span>&#9776; Growth Groups</span>
@@ -1204,6 +1222,9 @@
     passGroupFilter: 'ALL',    // 'ALL' | 'ON_TRACK' | 'SLOWING' | 'PUSH' | 'FAR' | 'NONE'
     passAllGrades: false,      // false = state-tested grades only
     compareHidden: {},         // grade -> homerooms unchecked on Teacher Comparison
+    gvpBy: null,               // 'GRADE' | 'HOMEROOM'; null = grades for All Grades, homerooms for one grade
+    gvpCell: 'ALL',            // 'ALL' | a GVP_DEFS id
+    gvpGroup: null,            // key of the clicked bubble
     historyYear: null,         // prior year compared with this year; null = most recent
     trendFilter: 'ALL',        // 'ALL' | a TREND_DEFS id
     attnQuadFilter: null,
@@ -1494,6 +1515,8 @@
     STATE.growthGroupFilter = 'ALL';
     STATE.passGroupFilter = 'ALL';
     STATE.trendFilter = 'ALL';
+    STATE.gvpCell = 'ALL';
+    STATE.gvpGroup = null;
     STATE.attnQuadFilter = null;
     STATE.parentStudentRow = 'ALL';
     STATE.parentShowAllLimit = false;
@@ -1737,11 +1760,12 @@
       subjCtrl.title = dimSubj ? 'Both DIBELS and IXL are included together in this view' : 'Switch Assessment';
     }
 
-    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TEACHER_COMPARE', 'HISTORY', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
+    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_PROF', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TEACHER_COMPARE', 'HISTORY', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
       const el = document.getElementById('nav_' + v);
       if (el) el.className = (STATE.view === v) ? 'nav-btn active' : 'nav-btn';
     });
 
+    document.getElementById('pill_GROWTH_PROF').textContent = getGvpItems(FILTERED, subj).length;
     document.getElementById('pill_HISTORY').textContent = FILTERED.filter(function(s) { return getTrend(s, subj).id !== 'NONE'; }).length;
 
     // Teacher Comparison always covers whole homerooms in one grade, so these two filters don't apply there
@@ -1783,7 +1807,7 @@
       '</div>' +
     '</div>';
 
-    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING' && !isCompare && STATE.view !== 'HISTORY') {
+    if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING' && !isCompare && STATE.view !== 'HISTORY' && STATE.view !== 'GROWTH_PROF') {
       html += renderTargetReferenceBanner();
       // Test Outlook covers tested grades only, so all-grade KPIs above it would not match its counts
       if (STATE.view !== 'TEST_OUTLOOK') html += renderHeroKpis(hold, mondayItems);
@@ -1794,6 +1818,7 @@
     else if (STATE.view === 'GROWTH_MAP') html += renderGrowthMap();
     else if (STATE.view === 'GROWTH_GROUPS') html += renderGrowthGroups();
     else if (STATE.view === 'TEST_OUTLOOK') html += renderTestOutlook();
+    else if (STATE.view === 'GROWTH_PROF') html += renderGrowthProficiency();
     else if (STATE.view === 'HISTORY') html += renderHistory();
     else if (isCompare) html += renderTeacherCompare();
     else if (STATE.view === 'TUTORING_GROUPS') html += renderTutoringGroups();
@@ -2418,6 +2443,180 @@
       (STATE.quadFilter !== 'ALL' ? '<button class="btn no-print" onclick="STATE.quadFilter=\'ALL\';render();">Show All</button>' : '') + '</div>' +
       renderCleanStudentTable(filteredRoster) +
     '</div>';
+  }
+
+  /* ==================== VIEW 3B: GROWTH VS. PROFICIENCY ==================== */
+
+  const GVP_DEFS = [
+    { id: 'BOTH', label: 'Proficient and growing', icon: '&#9679;', color: '#15803d', desc: 'Met the MOY goal, growing as expected or faster' },
+    { id: 'PROF', label: 'Proficient, low growth', icon: '&#9632;', color: '#b45309', desc: 'Met the MOY goal, growing less than expected' },
+    { id: 'GROW', label: 'Not proficient, growing', icon: '&#9650;', color: '#0369a1', desc: 'Below the MOY goal, growing as expected or faster' },
+    { id: 'NEITHER', label: 'Not proficient, low growth', icon: '&#9670;', color: '#b91c1c', desc: 'Below the MOY goal, growing less than expected' }
+  ];
+
+  /**
+   * Students with both a MOY benchmark result and a growth group, so every percentage on this view shares one count.
+   * Growing means "Growing adequately" or "Growing faster than expected" on the Growth Groups view.
+   */
+  function getGvpItems(arr, subj) {
+    const out = [];
+    arr.forEach(function(s) {
+      const a = s.assessments[subj], pid = getPaceGroupId(a, subj);
+      if (pid === 'INCOMPLETE' || !a.moyHasScore || typeof a.moyAtBenchmark !== 'boolean') return;
+      const grow = pid === 'FASTER' || pid === 'ADEQUATE';
+      out.push({ s: s, cell: a.moyAtBenchmark ? (grow ? 'BOTH' : 'PROF') : (grow ? 'GROW' : 'NEITHER') });
+    });
+    return out;
+  }
+
+  function getGvpStats(items) {
+    const counts = {};
+    items.forEach(function(it) { counts[it.cell] = (counts[it.cell] || 0) + 1; });
+    const n = items.length, prof = (counts.BOTH || 0) + (counts.PROF || 0), grow = (counts.BOTH || 0) + (counts.GROW || 0);
+    return { n: n, counts: counts, prof: prof, grow: grow, profPct: n ? (prof / n) * 100 : 0, growPct: n ? (grow / n) * 100 : 0 };
+  }
+
+  function gvpKey(s, by) {
+    return by === 'GRADE' ? s.grade : JSON.stringify([s.grade, s.homeroom]);
+  }
+
+  function getGvpGroups(items, by, showGrade) {
+    const map = {};
+    items.forEach(function(it) {
+      const key = gvpKey(it.s, by);
+      if (!map[key]) {
+        map[key] = { key: key, grade: it.s.grade, items: [],
+          name: by === 'GRADE' ? 'Grade ' + it.s.grade : (showGrade ? 'Gr ' + it.s.grade + ' ' : '') + it.s.homeroom };
+      }
+      map[key].items.push(it);
+    });
+    return Object.keys(map).map(function(k) { map[k].st = getGvpStats(map[k].items); return map[k]; }).sort(function(a, b) {
+      return gradeRank(a.grade) - gradeRank(b.grade) || a.name.localeCompare(b.name);
+    });
+  }
+
+  function toggleGvpGroup(key) {
+    hideTip();
+    STATE.gvpGroup = STATE.gvpGroup === key ? null : key;
+    render();
+  }
+
+  function renderGrowthProficiency() {
+    const subj = STATE.subject, selGrade = document.getElementById('fGrade').value;
+    const by = STATE.gvpBy || (selGrade === 'ALL' ? 'GRADE' : 'HOMEROOM');
+    const items = getGvpItems(FILTERED, subj);
+    const groups = getGvpGroups(items, by, selGrade === 'ALL'), all = getGvpStats(items);
+    const picked = groups.find(function(g) { return g.key === STATE.gvpGroup; }) || null;
+    const skipped = FILTERED.length - items.length;
+
+    const toggle = '<div class="seg-control no-print">' + [['GRADE', 'By Grade'], ['HOMEROOM', 'By Homeroom']].map(function(o) {
+      return '<button class="seg-btn' + (by === o[0] ? ' active' : '') + '" onclick="STATE.gvpBy=\'' + o[0] + '\';STATE.gvpGroup=null;render();">' + o[1] + '</button>';
+    }).join('') + '</div>';
+    const heading = '<div class="card-header"><div>' +
+      '<h2 class="card-title">Growth vs. Proficiency (' + esc(subj) + (selGrade !== 'ALL' ? ' \u2022 Grade ' + esc(selGrade) : '') + ')</h2>' +
+      '<p class="card-subtitle">Proficient = met the MOY goal. Growing = gained as much as expected since BOY, or more. ' + items.length + ' student' + (items.length === 1 ? '' : 's') + ' with BOY and MOY scores' +
+        (skipped ? '; ' + skipped + ' without both ' + (skipped === 1 ? 'is' : 'are') + ' left out' : '') + '.</p>' +
+      '</div><div style="display:flex;gap:10px;flex-wrap:wrap;">' + toggle +
+      '<button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print</button></div></div>';
+    if (!items.length) {
+      return '<div class="card">' + heading + '<div style="text-align:center;padding:30px;color:var(--muted);">No students in this selection have both BOY and MOY scores.</div></div>';
+    }
+
+    // The cards describe the clicked class or grade when there is one
+    const scope = picked ? picked.st : all;
+    const cards = GVP_DEFS.map(function(d) {
+      const cnt = scope.counts[d.id] || 0, on = STATE.gvpCell === d.id;
+      return '<button class="quad-card' + (on ? ' active' : '') + '" aria-pressed="' + on + '" onclick="STATE.gvpCell=\'' + (on ? 'ALL' : d.id) + '\';render();">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<span style="font-weight:800;font-size:13px;color:' + d.color + ';">' + d.icon + ' ' + esc(d.label) + '</span>' +
+          '<span style="font-weight:800;font-size:16px;white-space:nowrap;">' + cnt + ' <span style="font-size:11.5px;color:var(--muted);font-weight:600;">(' + Math.round((cnt / scope.n) * 100) + '%)</span></span></div>' +
+        '<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">' + esc(d.desc) + '</div></button>';
+    }).join('');
+
+    const roster = (picked ? picked.items : items).filter(function(it) { return STATE.gvpCell === 'ALL' || it.cell === STATE.gvpCell; }).map(function(it) { return it.s; });
+    const cellDef = GVP_DEFS.find(function(d) { return d.id === STATE.gvpCell; });
+    const filtered = picked || cellDef;
+    return '<div class="card">' + heading +
+        '<div style="font-size:12.5px;font-weight:700;margin-bottom:7px;">' + (picked ? esc(picked.name) : 'Everyone in this selection') + '</div>' +
+        '<div class="quad-strip">' + cards + '</div>' + buildGvpChart(groups, all, picked) +
+      '</div>' + buildGvpTable(groups, all, picked, by) +
+      '<div class="card"><div class="card-header"><h3 class="card-title">' + (picked ? esc(picked.name) + ': ' : '') + (cellDef ? esc(cellDef.label) : 'Students') + ' (' + roster.length + ')</h3>' +
+        (filtered ? '<button class="btn no-print" onclick="STATE.gvpCell=\'ALL\';STATE.gvpGroup=null;render();">Show All</button>' : '') + '</div>' +
+        renderCleanStudentTable(roster) + '</div>';
+  }
+
+  function buildGvpChart(groups, all, picked) {
+    const W = 900, H = 470, PL = 66, PR = 26, PT = 22, PB = 52;
+    const plotW = W - PL - PR, plotH = H - PT - PB;
+    function toX(v) { return PL + (v / 100) * plotW; }
+    function toY(v) { return PT + plotH - (v / 100) * plotH; }
+    const maxN = Math.max.apply(null, groups.map(function(g) { return g.st.n; }));
+    // Bubble area follows class size, with a floor so tiny groups stay clickable
+    const dots = groups.map(function(g) {
+      return { g: g, x: toX(g.st.profPct), y: toY(g.st.growPct), r: Math.max(7, 22 * Math.sqrt(g.st.n / maxN)) };
+    }).sort(function(a, b) { return b.r - a.r; });
+
+    // Labels take the first free spot around a bubble; crowded ones are left to the tooltip and table
+    const taken = dots.map(function(d) { return [d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r]; });
+    function label(d) {
+      const txt = d.g.name.length > 22 ? d.g.name.slice(0, 21) + '\u2026' : d.g.name, w = txt.length * 6.6;
+      const spots = [[d.x + d.r + 4, d.y + 4], [d.x - d.r - 4 - w, d.y + 4], [d.x - w / 2, d.y - d.r - 5], [d.x - w / 2, d.y + d.r + 13]];
+      for (let i = 0; i < spots.length; i++) {
+        const x = spots[i][0], y = spots[i][1], box = [x, y - 10, x + w, y + 3];
+        if (box[0] >= PL && box[2] <= W && box[1] >= 0 && box[3] <= H - PB &&
+            !taken.some(function(t) { return box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1]; })) {
+          taken.push(box);
+          return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" font-size="11.5" font-weight="700" fill="#0f172a" pointer-events="none">' + esc(txt) + '</text>';
+        }
+      }
+      return '';
+    }
+    const dotsSvg = dots.map(function(d) {
+      const st = d.g.st, on = picked === d.g, small = st.n < COMPARE_SMALL_N;
+      const text = Math.round(st.profPct) + '% proficient, ' + Math.round(st.growPct) + '% growing, ' + st.n + ' student' + (st.n === 1 ? '' : 's');
+      const tip = '<strong>' + esc(d.g.name) + '</strong> (' + st.n + ' student' + (st.n === 1 ? '' : 's') + ')<br>Proficient: <strong>' + Math.round(st.profPct) + '%</strong> (' + st.prof + ')<br>Growing: <strong>' + Math.round(st.growPct) + '%</strong> (' + st.grow + ')' +
+        (small ? '<br>Small group: read with care' : '');
+      const act = 'toggleGvpGroup(' + jsArg(d.g.key) + ')';
+      return '<g class="gvp-dot" tabindex="0" role="button" aria-pressed="' + on + '" aria-label="' + esc(d.g.name + ': ' + text) + '" ' +
+        'onmousemove="showTip(event, \'' + esc(tip) + '\')" onmouseleave="hideTip()" onclick="' + act + '" onkeydown="if(event.key===\'Enter\'){' + act + ';}">' +
+        '<circle cx="' + d.x.toFixed(1) + '" cy="' + d.y.toFixed(1) + '" r="' + d.r.toFixed(1) + '" fill="' + (small ? '#fff' : '#4f46e5') + '" fill-opacity="' + (picked && !on ? 0.3 : 0.72) + '" ' +
+          'stroke="' + (on ? '#0f172a' : (small ? '#4f46e5' : '#fff')) + '" stroke-width="' + (on ? 3 : 1.8) + '"' + (small ? ' stroke-dasharray="3,2"' : '') + '/></g>';
+    }).join('');
+
+    const ax = toX(all.profPct), ay = toY(all.growPct);
+    let grid = '';
+    [0, 25, 50, 75, 100].forEach(function(v) {
+      grid += '<line x1="' + toX(v) + '" y1="' + PT + '" x2="' + toX(v) + '" y2="' + (H - PB) + '" stroke="#e2e8f0"/><text x="' + toX(v) + '" y="' + (H - PB + 17) + '" text-anchor="middle" font-size="11" fill="#64748b">' + v + '%</text>' +
+        '<line x1="' + PL + '" y1="' + toY(v) + '" x2="' + (W - PR) + '" y2="' + toY(v) + '" stroke="#e2e8f0"/><text x="' + (PL - 8) + '" y="' + (toY(v) + 4) + '" text-anchor="end" font-size="11" fill="#64748b">' + v + '%</text>';
+    });
+    function rect(x1, y1, x2, y2, fill) {
+      return '<rect x="' + x1.toFixed(1) + '" y="' + y1.toFixed(1) + '" width="' + (x2 - x1).toFixed(1) + '" height="' + (y2 - y1).toFixed(1) + '" fill="' + fill + '"/>';
+    }
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;border:1px solid var(--border);border-radius:10px;background:#fff;">' +
+        rect(ax, PT, W - PR, ay, '#f0fdf4') + rect(PL, PT, ax, ay, '#eff6ff') + rect(ax, ay, W - PR, H - PB, '#fffbeb') + rect(PL, ay, ax, H - PB, '#fef2f2') + grid +
+        '<line x1="' + ax.toFixed(1) + '" y1="' + PT + '" x2="' + ax.toFixed(1) + '" y2="' + (H - PB) + '" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="6,4"/>' +
+        '<line x1="' + PL + '" y1="' + ay.toFixed(1) + '" x2="' + (W - PR) + '" y2="' + ay.toFixed(1) + '" stroke="#0f172a" stroke-width="1.5" stroke-dasharray="6,4"/>' +
+        '<text x="' + (PL + plotW / 2) + '" y="' + (H - 12) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">Proficient: met the MOY goal \u2192</text>' +
+        '<text x="16" y="' + (PT + plotH / 2) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a" transform="rotate(-90 16 ' + (PT + plotH / 2) + ')">Growing as expected or faster \u2192</text>' +
+        dotsSvg + dots.map(label).join('') +
+      '</svg>' +
+      '<p class="card-subtitle" style="margin-top:7px;">Dashed lines: average for this selection (' + Math.round(all.profPct) + '% proficient, ' + Math.round(all.growPct) + '% growing). Bigger bubbles have more students; dashed white bubbles have fewer than ' + COMPARE_SMALL_N + '. ' +
+        '<span class="no-print">Click a bubble to see its students.</span></p>';
+  }
+
+  function buildGvpTable(groups, all, picked, by) {
+    function row(name, st, attrs) {
+      return '<tr' + attrs + '><td><strong>' + esc(name) + '</strong></td><td>' + st.n + '</td>' +
+        '<td><strong>' + Math.round(st.profPct) + '%</strong> <span class="cmp-note">' + st.prof + ' of ' + st.n + '</span></td>' +
+        '<td><strong>' + Math.round(st.growPct) + '%</strong> <span class="cmp-note">' + st.grow + ' of ' + st.n + '</span></td>' +
+        '<td style="width:44%;">' + mixTrack(GVP_DEFS, st.counts) + '</td></tr>';
+    }
+    return '<div class="card"><h2 class="card-title" style="margin-bottom:8px;">' + (by === 'GRADE' ? 'Grades' : 'Homerooms') + ' Side by Side</h2>' + mixLegend(GVP_DEFS) +
+      '<div style="overflow-x:auto;"><table class="clean-table gvp-table"><thead><tr><th>' + (by === 'GRADE' ? 'Grade' : 'Homeroom') + '</th><th>Students</th><th>Proficient</th><th>Growing</th><th>Student mix</th></tr></thead><tbody>' +
+        groups.map(function(g) {
+          return row(g.name, g.st, ' style="cursor:pointer;"' + (picked === g ? ' class="is-sel"' : '') + ' onclick="' + 'toggleGvpGroup(' + jsArg(g.key) + ')' + '"');
+        }).join('') + (groups.length > 1 ? row('All together', all, '') : '') +
+      '</tbody></table></div></div>';
   }
 
   /* ==================== VIEW 4: 4-CATEGORY GROWTH PACE GROUPS ==================== */
@@ -3914,13 +4113,23 @@
     }).join('') + '</div>';
   }
 
-  /** One labelled 100% bar inside a .cmp-mix grid. counts is keyed by def id; other keys are ignored. */
-  function mixBar(defs, counts, tag, name) {
-    const tot = defs.reduce(function(sum, d) { return sum + (counts[d.id] || 0); }, 0);
-    return '<strong style="overflow-wrap:anywhere;">' + esc(name) + '</strong><span class="cmp-note">' + tag + '</span><div class="stacked-track">' + defs.map(function(d) {
+  function mixTotal(defs, counts) {
+    return defs.reduce(function(sum, d) { return sum + (counts[d.id] || 0); }, 0);
+  }
+
+  /** 100% stacked bar. counts is keyed by def id; other keys are ignored. */
+  function mixTrack(defs, counts) {
+    const tot = mixTotal(defs, counts);
+    return '<div class="stacked-track">' + defs.map(function(d) {
       const c = counts[d.id] || 0, pct = Math.round((c / (tot || 1)) * 100);
       return c ? '<div class="stacked-seg" title="' + esc(d.label) + ': ' + c + ' of ' + tot + ' (' + pct + '%)" style="width:' + ((c / tot) * 100).toFixed(2) + '%;background:' + d.color + ';">' + (pct >= 8 ? pct + '%' : '') + '</div>' : '';
-    }).join('') + '</div><span class="cmp-note">n = ' + tot + '</span>';
+    }).join('') + '</div>';
+  }
+
+  /** One labelled bar inside a .cmp-mix grid. */
+  function mixBar(defs, counts, tag, name) {
+    return '<strong style="overflow-wrap:anywhere;">' + esc(name) + '</strong><span class="cmp-note">' + tag + '</span>' +
+      mixTrack(defs, counts) + '<span class="cmp-note">n = ' + mixTotal(defs, counts) + '</span>';
   }
 
   function buildCompareMixes(subj, data) {
@@ -5290,7 +5499,7 @@
       '</tr>';
     }).join('');
 
-    return '<div style="overflow-x:auto;"><table class="clean-table"><thead><tr>' +
+    return '<div class="stu-scroll" style="overflow-x:auto;"><table class="clean-table stu-table"><thead><tr>' +
       '<th>Student</th><th>Gr / HR</th><th>BOY</th><th>MOY</th><th>Gain (&Delta;)</th><th>Growth Group</th><th>vs. MOY Target</th><th>To EOY Goal</th><th>Attn</th>' +
       '</tr></thead><tbody>' + trs + '</tbody></table></div>';
   }

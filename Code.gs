@@ -15,6 +15,7 @@ const DEFAULT_SETTINGS = {
   CHRONIC_ABSENCE_MAX_ATTN_PCT: 90.0, // <= 90.0% YTD attendance (10%+ days missed) = Chronic Absence
   DIBELS_NEAR_BENCHMARK_PTS: 10,      // 1 to 10 points below MOY Core cutoff = Near Benchmark
   IXL_NEAR_BENCHMARK_PTS: null,       // Set a number (e.g. 20) in Config or here only if school enables IXL near-benchmark
+  PASS_PUSH_MAX_GROWTH_PCT: 150,      // Test Outlook 'Needs a push': needs up to 150% of typical MOY->EOY growth to reach the EOY goal
   MIN_DEMOGRAPHIC_GROUP_SIZE: 10      // Hide demographic groups < 10 (+ complementary group)
 };
 
@@ -111,6 +112,7 @@ function loadSettings_(ss) {
     if (k === 'chronic_absence_pct' && Number.isFinite(num)) cfg.CHRONIC_ABSENCE_MAX_ATTN_PCT = 100 - num;
     if (k === 'dibels_near_benchmark_pts' && Number.isFinite(num)) cfg.DIBELS_NEAR_BENCHMARK_PTS = num;
     if (k === 'ixl_near_benchmark_pts' && Number.isFinite(num)) cfg.IXL_NEAR_BENCHMARK_PTS = num;
+    if (k === 'pass_push_max_growth_pct' && Number.isFinite(num) && num > 100) cfg.PASS_PUSH_MAX_GROWTH_PCT = num;
     if (k === 'min_demographic_group_size' && Number.isFinite(num)) cfg.MIN_DEMOGRAPHIC_GROUP_SIZE = num;
   });
   return cfg;

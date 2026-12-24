@@ -436,7 +436,9 @@
       gap: 16px;
       align-items: start;
     }
-    @media (max-width: 980px) { .pace-board { grid-template-columns: 1fr; } }
+    .pace-board.is-three { grid-template-columns: repeat(3, 1fr); }
+    @media (max-width: 1180px) { .pace-board.is-three { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 980px) { .pace-board, .pace-board.is-three { grid-template-columns: 1fr; } }
     .pace-col {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -1035,6 +1037,10 @@
           <span>&#9776; Growth Groups</span>
           <span class="nav-pill" id="pill_GROWTH_GROUPS">—</span>
         </button>
+        <button class="nav-btn" id="nav_TEST_OUTLOOK" onclick="setView('TEST_OUTLOOK')">
+          <span>&#127919; EOY Test Outlook</span>
+          <span class="nav-pill" id="pill_TEST_OUTLOOK">0</span>
+        </button>
         <button class="nav-btn" id="nav_TUTORING_GROUPS" onclick="setView('TUTORING_GROUPS')">
           <span>&#128218; Tutoring Groups</span>
           <span class="nav-pill" id="pill_TUTORING_GROUPS">0</span>
@@ -1127,6 +1133,8 @@
     quadFilter: 'ALL',
     scatterEncode: 'QUAD',
     growthGroupFilter: 'ALL',  // 'ALL' | 'FASTER' | 'ADEQUATE' | 'LAGGING' | 'NONE_BACKWARD' | 'INCOMPLETE'
+    passGroupFilter: 'ALL',    // 'ALL' | 'ON_TRACK' | 'SLOWING' | 'PUSH' | 'FAR' | 'NONE'
+    passAllGrades: false,      // false = state-tested grades only
     attnQuadFilter: null,
     demoDim: 'race',
     showGoalRef: false,
@@ -1413,6 +1421,7 @@
     STATE.mondayFilter = 'ALL';
     STATE.quadFilter = 'ALL';
     STATE.growthGroupFilter = 'ALL';
+    STATE.passGroupFilter = 'ALL';
     STATE.attnQuadFilter = null;
     STATE.parentStudentRow = 'ALL';
     STATE.parentShowAllLimit = false;
@@ -1657,7 +1666,7 @@
       subjCtrl.title = dimSubj ? 'Both DIBELS and IXL are included together in this view' : 'Switch Assessment';
     }
 
-    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
+    ['CORE_CHECK', 'MONDAY_LIST', 'GROWTH_MAP', 'GROWTH_GROUPS', 'TEST_OUTLOOK', 'TUTORING_GROUPS', 'ACCESS_ATTENDANCE', 'PARENT_REPORTS', 'PRINTING'].forEach(function(v) {
       const el = document.getElementById('nav_' + v);
       if (el) el.className = (STATE.view === v) ? 'nav-btn active' : 'nav-btn';
     });
@@ -1668,6 +1677,9 @@
     document.getElementById('pill_MONDAY_LIST').textContent = mondayItems.length;
     document.getElementById('pill_GROWTH_MAP').textContent = plottedCount;
     document.getElementById('pill_GROWTH_GROUPS').textContent = plottedCount;
+    document.getElementById('pill_TEST_OUTLOOK').textContent = getPassScope().filter(function(s) {
+      return PASS_FOCUS_IDS.indexOf(getPassOutlook(s.assessments[subj]).id) !== -1;
+    }).length;
     document.getElementById('pill_TUTORING_GROUPS').textContent = tutoringCount;
     document.getElementById('pill_ACCESS_ATTENDANCE').textContent = chronicCount;
     document.getElementById('pill_PARENT_REPORTS').textContent = FILTERED.length;
@@ -1691,13 +1703,15 @@
 
     if (STATE.view !== 'PARENT_REPORTS' && STATE.view !== 'PRINTING') {
       html += renderTargetReferenceBanner();
-      html += renderHeroKpis(hold, mondayItems);
+      // Test Outlook covers tested grades only, so all-grade KPIs above it would not match its counts
+      if (STATE.view !== 'TEST_OUTLOOK') html += renderHeroKpis(hold, mondayItems);
     }
 
     if (STATE.view === 'CORE_CHECK') html += renderCoreCheck();
     else if (STATE.view === 'MONDAY_LIST') html += renderMondayList(mondayItems);
     else if (STATE.view === 'GROWTH_MAP') html += renderGrowthMap();
     else if (STATE.view === 'GROWTH_GROUPS') html += renderGrowthGroups();
+    else if (STATE.view === 'TEST_OUTLOOK') html += renderTestOutlook();
     else if (STATE.view === 'TUTORING_GROUPS') html += renderTutoringGroups();
     else if (STATE.view === 'ACCESS_ATTENDANCE') html += renderAccessAttendance();
     else if (STATE.view === 'PARENT_REPORTS') html += renderParentReports();
@@ -2407,6 +2421,276 @@
       '</div>' +
       '<div class="chip-bar no-print">' + chips + '</div>' +
       '<div class="pace-board">' + colsHtml + '</div>' +
+    '</div>';
+  }
+
+  /* ==================== VIEW 4A: END-OF-YEAR TEST OUTLOOK ==================== */
+
+  const TESTED_GRADES = ['3', '4', '5', '6', '7', '8'];
+  const PASS_FOCUS_IDS = ['ON_TRACK', 'SLOWING', 'PUSH'];
+  const PASS_DEFS = [
+    { id: 'ON_TRACK', label: 'On track to pass', icon: '&#9679;', color: '#15803d', pillCls: 't-core',
+      desc: 'At or above the MOY goal, and growth so far leads to the EOY goal' },
+    { id: 'SLOWING', label: 'Needs a push: growth slowing', icon: '&#9632;', color: '#b45309', pillCls: 't-strat',
+      desc: 'At or above the MOY goal now, but growth so far falls short of the EOY goal' },
+    { id: 'PUSH', label: 'Needs a push: within reach', icon: '&#9650;', color: '#6d28d9', pillCls: 't-near',
+      desc: 'Below the MOY goal, but the EOY goal is reachable with faster growth or at their current pace' },
+    { id: 'FAR', label: 'Needs intensive support', icon: '&#9670;', color: '#64748b', pillCls: 't-miss',
+      desc: 'EOY goal needs much more than typical growth' },
+    { id: 'NONE', label: 'No estimate', icon: '&#9675;', color: '#64748b', pillCls: 't-miss',
+      desc: 'Missing MOY score, or no K\u20138 grade to compare it with' }
+  ];
+
+  function getPassDef(id) {
+    return PASS_DEFS.find(function(d) { return d.id === id; });
+  }
+
+  function isTestedGrade(s) {
+    return TESTED_GRADES.indexOf(s.grade) !== -1;
+  }
+
+  function getPassScope() {
+    return STATE.passAllGrades ? FILTERED : FILTERED.filter(isTestedGrade);
+  }
+
+  function getPassPushMaxPct() {
+    return (DATA.settings && toFinNum(DATA.settings.PASS_PUSH_MAX_GROWTH_PCT)) || 150;
+  }
+
+  /**
+   * Estimates whether a student will reach their grade's EOY Core goal, used as a stand-in for passing
+   * the end-of-year test (the sheet has no state test scores).
+   *  - needPct: growth still needed, as a % of the typical MOY->EOY rise (100% = exactly at the MOY goal)
+   *  - projected: MOY score plus the typical MOY->EOY rise scaled by the student's own BOY->MOY pace,
+   *    with pace held between 0% and 200% so one unusual score can't dominate
+   */
+  function getPassOutlook(a) {
+    const moy = toFinNum(a.moyScore), moyGoal = toFinNum(a.moyTarget), eoyGoal = toFinNum(a.eoyTarget);
+    if (moy === null || moyGoal === null || eoyGoal === null || eoyGoal <= moyGoal) return { id: 'NONE' };
+
+    const spring = eoyGoal - moyGoal;
+    const needPts = Math.max(0, Math.round((eoyGoal - moy) * 10) / 10);
+    const needPct = (needPts / spring) * 100;
+    const delta = toFinNum(a.scoreDelta), fall = toFinNum(a.expectedMoyRise);
+    let projected = null, margin = null;
+    if (delta !== null && fall !== null && fall > 0) {
+      projected = Math.round(moy + Math.max(0, Math.min(2, delta / fall)) * spring);
+      margin = Math.round((projected - eoyGoal) * 10) / 10;
+    }
+
+    let id;
+    if (moy >= moyGoal) id = (needPts === 0 || margin === null || margin >= 0) ? 'ON_TRACK' : 'SLOWING';
+    else id = (needPct <= getPassPushMaxPct() || (margin !== null && margin >= 0)) ? 'PUSH' : 'FAR';
+    return { id: id, needPts: needPts, needPct: Math.round(needPct), projected: projected, margin: margin, spring: spring };
+  }
+
+  function togglePassGroup(id) {
+    hideTip();
+    STATE.passGroupFilter = STATE.passGroupFilter === id ? 'ALL' : id;
+    render();
+  }
+
+  function renderTestOutlook() {
+    const subj = STATE.subject;
+    const otherSubj = subj === 'DIBELS' ? 'IXL' : 'DIBELS';
+    const selGrade = document.getElementById('fGrade').value;
+    const scopeLabel = selGrade !== 'ALL' ? 'Grade ' + selGrade : (STATE.passAllGrades ? 'All Grades' : 'Tested Grades 3\u20138');
+    const items = getPassScope().map(function(s) {
+      return { s: s, a: s.assessments[subj], o: getPassOutlook(s.assessments[subj]) };
+    });
+
+    const scopeToggle = '<div class="seg-control no-print">' +
+      '<button class="seg-btn' + (!STATE.passAllGrades ? ' active' : '') + '" onclick="STATE.passAllGrades=false;render();">Tested Grades 3\u20138</button>' +
+      '<button class="seg-btn' + (STATE.passAllGrades ? ' active' : '') + '" onclick="STATE.passAllGrades=true;render();">All Grades</button>' +
+    '</div>';
+    const heading = '<div class="card-header"><div>' +
+      '<h2 class="card-title">End-of-Year Test Outlook (' + esc(subj) + ' \u2022 ' + esc(scopeLabel) + ')</h2>' +
+      '<p class="card-subtitle">Estimate only: uses each grade\'s ' + esc(subj) + ' EOY goal as a stand-in for passing, not actual state test scores. ' +
+        'Projected EOY = MOY score + typical spring growth \u00d7 the student\'s own fall-to-winter pace.</p>' +
+      '</div>' + scopeToggle + '</div>';
+
+    if (!items.length) {
+      return '<div class="card">' + heading + '<div style="text-align:center;padding:30px;color:var(--muted);">No students in ' +
+        (STATE.passAllGrades ? 'this selection.' : 'grades 3\u20138 match the current filters. Choose All Grades to include other grades.') + '</div></div>';
+    }
+
+    const buckets = {};
+    PASS_DEFS.forEach(function(d) { buckets[d.id] = []; });
+    items.forEach(function(it) { buckets[it.o.id].push(it); });
+    const estimated = items.length - buckets.NONE.length;
+
+    // On track: strongest projection first. Everyone else: least growth needed first.
+    Object.keys(buckets).forEach(function(k) {
+      buckets[k].sort(function(x, y) {
+        const byRank = k === 'ON_TRACK'
+          ? (y.o.margin === null ? -Infinity : y.o.margin) - (x.o.margin === null ? -Infinity : x.o.margin)
+          : (x.o.needPct || 0) - (y.o.needPct || 0);
+        return byRank || x.s.name.localeCompare(y.s.name);
+      });
+    });
+
+    const cards = PASS_DEFS.filter(function(d) { return d.id !== 'NONE'; }).map(function(d) {
+      const cnt = buckets[d.id].length;
+      const pct = estimated ? Math.round((cnt / estimated) * 100) : 0;
+      return '<button class="quad-card' + (STATE.passGroupFilter === d.id ? ' active' : '') + '" onclick="togglePassGroup(\'' + d.id + '\')">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<span style="font-weight:800;font-size:13px;color:' + d.color + ';">' + d.icon + ' ' + esc(d.label) + '</span>' +
+          '<span style="font-weight:800;font-size:16px;white-space:nowrap;">' + cnt + ' <span style="font-size:11.5px;color:var(--muted);font-weight:600;">(' + pct + '%)</span></span>' +
+        '</div>' +
+        '<div style="font-size:11.5px;color:var(--muted);margin-top:4px;">' + esc(d.desc) + '</div>' +
+      '</button>';
+    }).join('');
+
+    return '<div class="card">' + heading +
+      '<div class="quad-strip">' + cards + '</div>' +
+      buildTestOutlookChart(items, selGrade) +
+    '</div>' + buildTestOutlookBoard(items, buckets, subj, otherSubj);
+  }
+
+  function buildTestOutlookChart(items, selGrade) {
+    const pts = items.filter(function(it) { return it.o.id !== 'NONE' && it.o.margin !== null; }).map(function(it) {
+      return { it: it, x: toFinNum(it.a.moyTargetDiff), y: it.o.margin };
+    });
+    if (!pts.length) {
+      return '<div style="text-align:center;padding:24px;color:var(--muted);">No students here have both BOY and MOY scores to plot.</div>';
+    }
+    const unplotted = items.length - pts.length;
+
+    // The push boundary depends on each grade's spring growth, so it is only drawn for a single grade
+    const pushX = selGrade !== 'ALL' ? -(getPassPushMaxPct() - 100) / 100 * pts[0].it.o.spring : null;
+    const xs = pts.map(function(p) { return p.x; }).concat([-12, 5], pushX !== null ? [pushX] : []);
+    const ys = pts.map(function(p) { return p.y; }).concat([-5, 5]);
+    const loX = Math.min.apply(null, xs), hiX = Math.max.apply(null, xs);
+    const loY = Math.min.apply(null, ys), hiY = Math.max.apply(null, ys);
+    const minX = Math.floor(loX - (hiX - loX) * 0.07), maxX = Math.ceil(hiX + (hiX - loX) * 0.07);
+    const minY = Math.floor(loY - (hiY - loY) * 0.10), maxY = Math.ceil(hiY + (hiY - loY) * 0.14);
+
+    const W = 900, H = 440, PL = 66, PR = 32, PT = 28, PB = 52;
+    const plotW = W - PL - PR, plotH = H - PT - PB;
+    function toX(v) { return PL + ((v - minX) / (maxX - minX)) * plotW; }
+    function toY(v) { return PT + ((maxY - v) / (maxY - minY)) * plotH; }
+    const x0 = toX(0), y0 = toY(0);
+
+    function zone(x1, y1, x2, y2, fill) {
+      return '<rect x="' + x1.toFixed(1) + '" y="' + y1.toFixed(1) + '" width="' + (x2 - x1).toFixed(1) + '" height="' + (y2 - y1).toFixed(1) + '" fill="' + fill + '" opacity="0.65"/>';
+    }
+    function line(x1, y1, x2, y2, attrs) {
+      return '<line x1="' + x1.toFixed(1) + '" y1="' + y1.toFixed(1) + '" x2="' + x2.toFixed(1) + '" y2="' + y2.toFixed(1) + '" ' + attrs + '/>';
+    }
+    function label(x, y, anchor, fill, text) {
+      return '<text x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" text-anchor="' + anchor + '" font-size="11" font-weight="800" fill="' + fill + '">' + esc(text) + '</text>';
+    }
+
+    const right = W - PR, bottom = H - PB;
+    const pushPx = pushX !== null ? toX(pushX) : PL;
+    let svg = zone(x0, PT, right, y0, '#f0fdf4') + zone(x0, y0, right, bottom, '#fffbeb') +
+      zone(PL, PT, x0, y0, '#f5f3ff') + zone(pushPx, y0, x0, bottom, '#f5f3ff') +
+      (pushX !== null ? zone(PL, y0, pushPx, bottom, '#f1f5f9') : '');
+
+    for (let i = 0; i <= 5; i++) {
+      const vx = Math.round(minX + ((maxX - minX) * i) / 5), gx = toX(vx);
+      const vy = Math.round(minY + ((maxY - minY) * i) / 5), gy = toY(vy);
+      svg += line(gx, PT, gx, bottom, 'stroke="#e2e8f0" stroke-opacity="0.75"') +
+        '<text x="' + gx.toFixed(1) + '" y="' + (bottom + 18) + '" text-anchor="middle" font-size="11" fill="#64748b">' + fmtSigned(vx) + '</text>' +
+        line(PL, gy, right, gy, 'stroke="#e2e8f0" stroke-opacity="0.75"') +
+        '<text x="' + (PL - 9) + '" y="' + (gy + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#64748b">' + fmtSigned(vy) + '</text>';
+    }
+
+    svg += line(x0, PT, x0, bottom, 'stroke="#15803d" stroke-width="2" stroke-dasharray="6,4"') +
+      line(PL, y0, right, y0, 'stroke="#0284c7" stroke-width="2" stroke-dasharray="6,4"') +
+      (x0 > PL + plotW * 0.8 ? label(x0 - 6, PT + 15, 'end', '#15803d', 'MOY Goal') : label(x0 + 6, PT + 15, 'start', '#15803d', 'MOY Goal')) +
+      label(PL + 6, y0 - 6, 'start', '#0284c7', 'Projected to reach EOY Goal \u2191');
+    if (pushX !== null) {
+      svg += line(pushPx, y0, pushPx, bottom, 'stroke="#6d28d9" stroke-width="1.5" stroke-dasharray="3,3"') +
+        label(pushPx + 5, bottom - 8, 'start', '#6d28d9', 'Within reach \u2192');
+    }
+
+    // Draw the focus groups last so they sit on top of the intensive-support dots
+    const dots = pts.slice().sort(function(a, b) { return (b.it.o.id === 'FAR') - (a.it.o.id === 'FAR'); }).map(function(p) {
+      const s = p.it.s, a = p.it.a, o = p.it.o, def = getPassDef(o.id);
+      if (STATE.passGroupFilter !== 'ALL' && STATE.passGroupFilter !== o.id) return '';
+      const cx = toX(p.x), cy = toY(p.y);
+      const paint = ' fill="' + def.color + '" fill-opacity="' + (o.id === 'FAR' ? '0.45' : '0.88') + '" stroke="#fff" stroke-width="1.5"/>';
+      function poly(list) {
+        return '<polygon points="' + list.map(function(q) { return (cx + q[0]).toFixed(1) + ',' + (cy + q[1]).toFixed(1); }).join(' ') + '"' + paint;
+      }
+      let shape;
+      if (o.id === 'ON_TRACK') shape = '<circle cx="' + cx.toFixed(1) + '" cy="' + cy.toFixed(1) + '" r="6"' + paint;
+      else if (o.id === 'SLOWING') shape = '<rect x="' + (cx - 5.5).toFixed(1) + '" y="' + (cy - 5.5).toFixed(1) + '" width="11" height="11" rx="2"' + paint;
+      else if (o.id === 'PUSH') shape = poly([[0, -6.5], [-6, 5], [6, 5]]);
+      else shape = poly([[0, -6.8], [6.8, 0], [0, 6.8], [-6.8, 0]]);
+
+      const tip = '<strong>' + esc(s.name) + '</strong> (Gr ' + esc(s.grade) + ' ' + esc(s.homeroom) + ')<br>' + esc(def.label) + '<br>' +
+        'BOY ' + a.boyScore + ' &rarr; MOY <strong>' + a.moyScore + '</strong> &rarr; projected EOY <strong>' + o.projected + '</strong> (goal ' + a.eoyTarget + ')<br>' + esc(passNeedText(o));
+      return '<g tabindex="0" role="button" aria-label="' + esc(s.name + ', ' + def.label) + '" style="cursor:pointer;" ' +
+        'onmousemove="showTip(event, ' + jsArg(tip) + ')" onmouseleave="hideTip()" ' +
+        'onclick="hideTip();openDrawer(' + s.sheetRow + ')" ' +
+        'onkeydown="if(event.key===\'Enter\'){hideTip();openDrawer(' + s.sheetRow + ');}">' + shape + '</g>';
+    }).join('');
+
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;border:1px solid var(--border);border-radius:10px;background:#fff;">' +
+        svg +
+        line(PL, bottom, right, bottom, 'stroke="#334155"') + line(PL, PT, PL, bottom, 'stroke="#334155"') +
+        '<text x="' + (PL + plotW / 2) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">MOY Score vs. Own Grade\'s MOY Goal (points) \u2192</text>' +
+        '<text x="16" y="' + (PT + plotH / 2) + '" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a" transform="rotate(-90 16 ' + (PT + plotH / 2) + ')">Projected EOY vs. EOY Goal (points)</text>' +
+        dots +
+      '</svg>' +
+      (unplotted ? '<p class="card-subtitle" style="margin-top:8px;">' + unplotted + ' student' + (unplotted === 1 ? ' is' : 's are') + ' not plotted (missing a BOY or MOY score, or no grade goal).</p>' : '');
+  }
+
+  function passNeedText(o) {
+    if (o.id === 'NONE') return 'No estimate';
+    return o.needPts === 0 ? 'EOY goal already met' : ('Needs +' + o.needPts + ' pts by EOY (' + o.needPct + '% of typical spring growth)');
+  }
+
+  function buildTestOutlookBoard(items, buckets, subj, otherSubj) {
+    const chips = [{ id: 'ALL', label: 'On Track + Needs a Push', cnt: PASS_FOCUS_IDS.reduce(function(n, id) { return n + buckets[id].length; }, 0) }]
+      .concat(PASS_DEFS.map(function(d) { return { id: d.id, label: d.label, cnt: buckets[d.id].length }; }))
+      .map(function(c) {
+        return '<button class="filter-chip' + (STATE.passGroupFilter === c.id ? ' active' : '') + '" onclick="STATE.passGroupFilter=\'' + c.id + '\';render();">' +
+          esc(c.label) + '<span class="chip-num">' + c.cnt + '</span></button>';
+      }).join('');
+
+    const showAll = STATE.passGroupFilter === 'ALL';
+    const cols = PASS_DEFS.filter(function(d) {
+      return showAll ? PASS_FOCUS_IDS.indexOf(d.id) !== -1 : d.id === STATE.passGroupFilter;
+    }).map(function(def) {
+      const rows = buckets[def.id].map(function(it) {
+        const s = it.s, a = it.a, o = it.o;
+        const other = getPassDef(getPassOutlook(s.assessments[otherSubj]).id);
+        const moy = toFinNum(a.moyScore);
+        return '<div class="pace-stu-row" onclick="openDrawer(' + s.sheetRow + ')">' +
+          '<div style="min-width:0;">' +
+            '<div style="font-weight:750;color:var(--text);">' + esc(s.name) +
+              (s.attendance.chronicAbsent ? ' <span class="tier-pill t-inten" style="font-size:10px;">Attn ' + esc(fmtAttn(s.attendance.attnPct)) + '</span>' : '') + '</div>' +
+            '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + ' \u2022 MOY <strong>' + (moy !== null ? moy : '—') + '</strong></div>' +
+            (o.id !== 'NONE' ? '<div style="font-size:11.5px;color:var(--text-2);">' + esc(passNeedText(o)) + '</div>' : '') +
+            '<div style="font-size:11px;color:var(--muted);">' + esc(otherSubj) + ': ' + esc(other.label) + '</div>' +
+          '</div>' +
+          (o.id === 'NONE' ? '' : '<div style="text-align:right;white-space:nowrap;flex-shrink:0;">' +
+            '<div style="font-size:10.5px;color:var(--muted);">Projected EOY</div>' +
+            '<div style="font-weight:800;color:' + def.color + ';">' + (o.projected !== null ? o.projected + ' (' + fmtSigned(o.margin) + ')' : 'No BOY') + '</div>' +
+          '</div>') +
+        '</div>';
+      }).join('');
+
+      return '<div class="pace-col" style="border-top:4px solid ' + def.color + ';">' +
+        '<div class="pace-head"><div>' +
+          '<div style="font-weight:800;font-size:14px;color:' + def.color + ';">' + esc(def.label) + '</div>' +
+          '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">' + esc(def.desc) + '</div>' +
+        '</div><span class="tier-pill ' + def.pillCls + '">' + buckets[def.id].length + '</span></div>' +
+        '<div class="pace-roster">' + (rows || '<div style="text-align:center;padding:18px;color:var(--muted);font-size:12px;">No students in this group.</div>') + '</div>' +
+      '</div>';
+    }).join('');
+
+    const hidden = buckets.FAR.length + buckets.NONE.length;
+    return '<div class="card"><div class="card-header"><div>' +
+        '<h2 class="card-title">Test Outlook Groups (' + esc(subj) + ')</h2>' +
+        '<p class="card-subtitle">"Within reach" means needing up to ' + getPassPushMaxPct() + '% of typical spring growth, or already growing fast enough to get there.' +
+          (showAll && hidden ? ' Not listed here: ' + buckets.FAR.length + ' needing intensive support and ' + buckets.NONE.length + ' with no estimate.' : '') + '</p>' +
+      '</div><button class="btn btn-primary no-print" onclick="triggerDashboardPrint(false)">&#128424; Print Groups</button></div>' +
+      '<div class="chip-bar no-print">' + chips + '</div>' +
+      '<div class="pace-board' + (showAll ? ' is-three' : '') + '">' + cols + '</div>' +
     '</div>';
   }
 
@@ -4149,7 +4433,8 @@
     const headers = [
       'Sheet Row','Student ID','Name','Grade','Homeroom','Attn % YTD','Unexcused Absences','Total Absences',
       'BOY DIBELS Level','BOY DIBELS Score','MOY DIBELS Level','MOY DIBELS Score','DIBELS Score Delta','DIBELS Growth Group','DIBELS MOY Target','DIBELS vs MOY Target','DIBELS Pts to EOY Goal','DIBELS Near Benchmark','DIBELS Quadrant',
-      'BOY IXL Level','BOY IXL Score','MOY IXL Level','MOY IXL Score','IXL Score Delta','IXL Growth Group','IXL MOY Target','IXL vs MOY Target','IXL Pts to EOY Goal','IXL Quadrant'
+      'BOY IXL Level','BOY IXL Score','MOY IXL Level','MOY IXL Score','IXL Score Delta','IXL Growth Group','IXL MOY Target','IXL vs MOY Target','IXL Pts to EOY Goal','IXL Quadrant',
+      'DIBELS EOY Test Outlook','IXL EOY Test Outlook'
     ];
     function q(v) { return '"' + String(v === null || v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
     const rows = [headers.map(q).join(',')];
@@ -4161,7 +4446,8 @@
         s.sheetRow, s.student_key, s.name, s.grade, s.homeroom,
         s.attendance.attnPct !== null ? s.attendance.attnPct + '%' : '', s.attendance.unexcused, s.attendance.totalAbs,
         d.boyLevel, d.boyScore, d.moyLevel, d.moyScore, d.scoreDelta, dGroup, d.moyTarget, d.moyTargetDiff, d.ptsToEoyTarget, d.nearBenchmark ? 'Yes' : 'No', d.quadrant,
-        i.boyLevel, i.boyScore, i.moyLevel, i.moyScore, i.scoreDelta, iGroup, i.moyTarget, i.moyTargetDiff, i.ptsToEoyTarget, i.quadrant
+        i.boyLevel, i.boyScore, i.moyLevel, i.moyScore, i.scoreDelta, iGroup, i.moyTarget, i.moyTargetDiff, i.ptsToEoyTarget, i.quadrant,
+        isTestedGrade(s) ? getPassDef(getPassOutlook(d).id).label : '', isTestedGrade(s) ? getPassDef(getPassOutlook(i).id).label : ''
       ].map(q).join(','));
     });
     const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });

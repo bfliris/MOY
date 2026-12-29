@@ -12,10 +12,8 @@ const IGNORED_TABS = ['_actions', '_groupmoves', 'staff', 'config', 'cutoffs'];
 
 // Default thresholds (automatically overridden if you add an optional 'Config' tab with name | value columns)
 const DEFAULT_SETTINGS = {
-  CHRONIC_ABSENCE_MAX_ATTN_PCT: 90.0, // <= 90.0% YTD attendance (10%+ days missed) = Chronic Absence
   DIBELS_NEAR_BENCHMARK_PTS: 10,      // 1 to 10 points below MOY Core cutoff = Near Benchmark
-  IXL_NEAR_BENCHMARK_PTS: null,       // Set a number (e.g. 20) in Config or here only if school enables IXL near-benchmark
-  MIN_DEMOGRAPHIC_GROUP_SIZE: 10      // Hide demographic groups < 10 (+ complementary group)
+  IXL_NEAR_BENCHMARK_PTS: null        // Set a number (e.g. 20) in Config or here only if school enables IXL near-benchmark
 };
 
 /**
@@ -108,10 +106,8 @@ function loadSettings_(ss) {
     const v = String(r[1] || '').trim();
     if (!k || v === '') return;
     const num = Number(v);
-    if (k === 'chronic_absence_pct' && Number.isFinite(num)) cfg.CHRONIC_ABSENCE_MAX_ATTN_PCT = 100 - num;
     if (k === 'dibels_near_benchmark_pts' && Number.isFinite(num)) cfg.DIBELS_NEAR_BENCHMARK_PTS = num;
     if (k === 'ixl_near_benchmark_pts' && Number.isFinite(num)) cfg.IXL_NEAR_BENCHMARK_PTS = num;
-    if (k === 'min_demographic_group_size' && Number.isFinite(num)) cfg.MIN_DEMOGRAPHIC_GROUP_SIZE = num;
   });
   return cfg;
 }
@@ -166,8 +162,7 @@ function getLiveDashboardData(requestedTabName) {
       availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
       asOfDate: todayIso,
       hasGradesPopulated: false,
-      students: [],
-      demographics: null
+      students: []
     };
   }
 
@@ -208,25 +203,6 @@ function getLiveDashboardData(requestedTabName) {
     return Number.isFinite(n) ? n : null;
   }
 
-  function getAttnPct(r, colName) {
-    const idx = colMap[colName];
-    if (idx === undefined) return null;
-    const disp = String(dispVals[r][idx] || '').trim();
-    const raw = rawVals[r][idx];
-    if (!disp && (raw === '' || raw === null)) return null;
-    if (disp.charAt(0) === '#') return null;
-    if (disp.indexOf('%') !== -1) {
-      const p = parseFloat(disp.replace('%', '').replace(/,/g, '').trim());
-      return Number.isFinite(p) ? Math.round(p * 100) / 100 : null;
-    }
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      const val = raw <= 1.05 ? raw * 100 : raw;
-      return Math.round(val * 100) / 100;
-    }
-    const f = parseFloat(disp);
-    return Number.isFinite(f) ? Math.round(f * 100) / 100 : null;
-  }
-
   const students = [];
   let gradedStudentCount = 0;
 
@@ -248,12 +224,6 @@ function getLiveDashboardData(requestedTabName) {
     const studentKey = rawId || ('ROW-' + sheetRow);
     const displayName = rawName || ('Student #' + (students.length + 1) + ' (Row ' + sheetRow + ')');
 
-    const attnPct = getAttnPct(r, 'attn % ytd');
-    const unexcused = getNum(r, 'unexcused absences');
-    const totalAbs = getNum(r, 'total absences');
-    const tardies = getNum(r, 'tardies');
-    const chronicAbsent = (attnPct !== null) && (attnPct <= settings.CHRONIC_ABSENCE_MAX_ATTN_PCT);
-
     // Parse DIBELS (uses official DIBELS 8th Ed grade cutoffs when Grade is present; falls back to export level label)
     const boyDibels = parseDibels_(getStr(r, 'boy dibels level'), getNum(r, 'boy dibels score'), grade, 'BOY');
     const moyDibels = parseDibels_(getStr(r, 'moy dibels level'), getNum(r, 'moy dibels score'), grade, 'MOY');
@@ -268,23 +238,6 @@ function getLiveDashboardData(requestedTabName) {
       boyIxl, moyIxl, 'IXL', grade, IXL_GOALS[grade] || null, settings.IXL_NEAR_BENCHMARK_PTS
     );
 
-    // Optional dedicated Math columns (falls back to IXL Diagnostic if no separate Math column exists)
-    const boyMathScore = getNum(r, 'boy math score');
-    const moyMathScore = getNum(r, 'moy math score');
-    const boyMathLevel = getStr(r, 'boy math level');
-    const moyMathLevel = getStr(r, 'moy math level');
-    const hasDedicatedMath = (boyMathScore !== null || moyMathScore !== null || boyMathLevel || moyMathLevel);
-    const mathEval = hasDedicatedMath
-      ? evaluateGrowthToTarget_(
-          parseIxl_(boyMathLevel, boyMathScore, grade, 'BOY'),
-          parseIxl_(moyMathLevel, moyMathScore, grade, 'MOY'),
-          'IXL',
-          grade,
-          IXL_GOALS[grade] || null,
-          settings.IXL_NEAR_BENCHMARK_PTS
-        )
-      : ixlEval;
-
     students.push({
       sheetRow: sheetRow,
       student_key: studentKey,
@@ -294,8 +247,6 @@ function getLiveDashboardData(requestedTabName) {
       homeroom: homeroom,
       tutoring: tutoring,
       tutoringRaw: tutoringRaw || '#N/A',
-      mathScore: moyMathScore !== null ? moyMathScore : moyIxl.score,
-      mathLevel: moyMathLevel || moyIxl.rawLevel,
       demographics: userInfo.canSeeDemographics ? {
         race: getStr(r, 'race/ethnicity') || 'Unspecified',
         gender: getStr(r, 'gender') || 'Unspecified',
@@ -305,25 +256,12 @@ function getLiveDashboardData(requestedTabName) {
         kaiapuni: getStr(r, 'kaiapuni') || 'No',
         plan504: getStr(r, '504') || 'No'
       } : null,
-      attendance: {
-        attnPct: attnPct,
-        absencePct: attnPct !== null ? Math.round((100 - attnPct) * 100) / 100 : null,
-        unexcused: unexcused !== null ? unexcused : 0,
-        totalAbs: totalAbs !== null ? totalAbs : 0,
-        tardies: tardies !== null ? tardies : 0,
-        chronicAbsent: chronicAbsent
-      },
       assessments: {
         DIBELS: dibelsEval,
-        IXL: ixlEval,
-        MATH: mathEval
+        IXL: ixlEval
       }
     });
   }
-
-  const demographics = userInfo.canSeeDemographics
-    ? buildSuppressedDemographics_(students, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
-    : null;
 
   return {
     authorized: true,
@@ -334,8 +272,7 @@ function getLiveDashboardData(requestedTabName) {
     availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
     asOfDate: todayIso,
     hasGradesPopulated: gradedStudentCount > 0,
-    students: students,
-    demographics: demographics
+    students: students
   };
 }
 
@@ -516,7 +453,7 @@ function evaluateGrowthToTarget_(boy, moy, type, grade, gradeGoals, nearPtsThres
 }
 
 /* ==========================================================================
-   OPTIONAL ROLE FILTERING & PRIVACY SUPPRESSION
+   OPTIONAL ROLE FILTERING
    ========================================================================== */
 
 function resolveUserRole_(ss) {
@@ -559,49 +496,4 @@ function canAccessStudent_(userInfo, grade, homeroom) {
   if (userInfo.role === 'grade team') return userInfo.allowedGrades.indexOf(grade) !== -1;
   if (userInfo.role === 'teacher') return userInfo.allowedHomerooms.indexOf(homeroom) !== -1;
   return false;
-}
-
-function buildSuppressedDemographics_(students, minSize) {
-  const dims = ['race', 'sped', 'el', 'disadvantaged', 'kaiapuni', 'plan504', 'gender'];
-  const subjects = ['DIBELS', 'IXL'];
-  const out = {};
-
-  dims.forEach(function(dim) {
-    out[dim] = {};
-    subjects.forEach(function(subj) {
-      const buckets = {};
-      students.forEach(function(s) {
-        if (!s.demographics) return;
-        const k = s.demographics[dim] || 'Unspecified';
-        if (!buckets[k]) buckets[k] = { label: k, total: 0, testedMoy: 0, atBm: 0, withTraj: 0, strongTraj: 0 };
-        buckets[k].total++;
-        const a = s.assessments[subj];
-        if (a.moyHasScore) { buckets[k].testedMoy++; if (a.moyAtBenchmark) buckets[k].atBm++; }
-        if (a.growthStrong !== null) { buckets[k].withTraj++; if (a.growthStrong === true) buckets[k].strongTraj++; }
-      });
-
-      const list = Object.keys(buckets).sort().map(function(k) { return buckets[k]; });
-      const suppressedIdx = [];
-      list.forEach(function(g, idx) { if (g.total > 0 && g.total < minSize) suppressedIdx.push(idx); });
-      if (suppressedIdx.length === 1 && list.length > 1) {
-        let nextIdx = -1, smallest = Infinity;
-        list.forEach(function(g, idx) {
-          if (suppressedIdx.indexOf(idx) === -1 && g.total > 0 && g.total < smallest) { smallest = g.total; nextIdx = idx; }
-        });
-        if (nextIdx !== -1) suppressedIdx.push(nextIdx);
-      }
-
-      out[dim][subj] = list.map(function(g, idx) {
-        if (suppressedIdx.indexOf(idx) !== -1) return { label: g.label, suppressed: true };
-        return {
-          label: g.label, suppressed: false, total: g.total, testedMoy: g.testedMoy, atBm: g.atBm,
-          atBmPct: g.testedMoy ? Math.round((g.atBm / g.testedMoy) * 100) : null,
-          withTraj: g.withTraj, strongTraj: g.strongTraj,
-          strongTrajPct: g.withTraj ? Math.round((g.strongTraj / g.withTraj) * 100) : null
-        };
-      });
-    });
-  });
-
-  return out;
 }

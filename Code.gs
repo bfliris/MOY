@@ -8,7 +8,10 @@
 const SPREADSHEET_ID = 'PASTE_YOUR_SPREADSHEET_ID_HERE';
 
 // Legacy tabs ignored when scanning for student data tabs
-const IGNORED_TABS = ['_actions', '_groupmoves', 'staff', 'config', 'cutoffs'];
+const IGNORED_TABS = ['_actions', '_groupmoves', '_tutoringgroups', 'staff', 'config', 'cutoffs'];
+
+// Hidden tab holding custom tutoring group names (Data Tab | Group Key | Name | Updated By | Updated At)
+const TUTORING_NAMES_TAB = '_TutoringGroups';
 
 // Default thresholds (automatically overridden if you add an optional 'Config' tab with name | value columns)
 const DEFAULT_SETTINGS = {
@@ -166,6 +169,7 @@ function getLiveDashboardData(requestedTabName) {
       availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
       asOfDate: todayIso,
       hasGradesPopulated: false,
+      tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
       students: []
     };
   }
@@ -287,6 +291,7 @@ function getLiveDashboardData(requestedTabName) {
     asOfDate: todayIso,
     hasGradesPopulated: gradedStudentCount > 0,
     historyColumns: historyCols,
+    tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
     students: students,
     comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
   };
@@ -677,4 +682,64 @@ function finalizeComparison_(comparison, userInfo, minSize) {
     });
   });
   return comparison;
+}
+
+/* ==========================================================================
+   TUTORING GROUP NAMES (shared by everyone, stored on a hidden tab)
+   ========================================================================== */
+
+/** { groupKey: name } for one data tab. */
+function readTutoringGroupNames_(ss, dataTab) {
+  const sh = ss.getSheetByName(TUTORING_NAMES_TAB);
+  const out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getDisplayValues().forEach(function(r) {
+    if (String(r[0]) === dataTab && r[1] && String(r[2]).trim()) out[String(r[1])] = String(r[2]).trim();
+  });
+  return out;
+}
+
+/**
+ * Saves (or, with a blank name, removes) one tutoring group's name. Called from Index.html.
+ * Returns the tab's names after the change.
+ */
+function saveTutoringGroupName(dataTab, groupKey, name) {
+  const ss = getTargetSpreadsheet_();
+  const userInfo = resolveUserRole_(ss);
+  if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
+  dataTab = String(dataTab || '').trim();
+  groupKey = String(groupKey || '').trim().slice(0, 200);
+  name = String(name || '').trim().slice(0, 80);
+  if (!dataTab || !groupKey) throw new Error('Missing tab or group.');
+  if (/^[=+\-@]/.test(name)) name = "'" + name; // stored as text, never as a formula
+
+  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    let sh = ss.getSheetByName(TUTORING_NAMES_TAB);
+    if (!sh) {
+      sh = ss.insertSheet(TUTORING_NAMES_TAB);
+      sh.getRange(1, 1, 1, 5).setValues([['Data Tab', 'Group Key', 'Name', 'Updated By', 'Updated At']]).setFontWeight('bold');
+      sh.setFrozenRows(1);
+      sh.hideSheet();
+    }
+    const last = sh.getLastRow();
+    let row = -1;
+    if (last >= 2) {
+      const vals = sh.getRange(2, 1, last - 1, 2).getDisplayValues();
+      for (let i = 0; i < vals.length; i++) {
+        if (vals[i][0] === dataTab && vals[i][1] === groupKey) { row = i + 2; break; }
+      }
+    }
+    if (!name) {
+      if (row !== -1) sh.deleteRow(row);
+    } else {
+      const rec = [[dataTab, groupKey, name, userInfo.email || '', new Date()]];
+      if (row === -1) sh.appendRow(rec[0]);
+      else sh.getRange(row, 1, 1, 5).setValues(rec);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return readTutoringGroupNames_(ss, dataTab);
 }

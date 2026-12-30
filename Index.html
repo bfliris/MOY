@@ -1232,6 +1232,7 @@
     parentShowNotesBox: true,
     parentSubjectMode: 'CURRENT', // 'CURRENT' | 'BOTH' (BOTH = one separate page per assessment, never mixed)
     // Tutoring Groups settings
+    phonicsEstimate: false,      // false = students without a usable phonics score get their own extra group; true = estimate from DIBELS
     tutoringSortMode: 'PHONICS', // 'PHONICS' (falls back to GOAL_GAP when the tab has no phonics data) | 'GOAL_GAP' (active assessment only)
     tutoringMaxGroups: 9,          // Up to 9 tutoring groups (1..9)
     // Teacher Homeroom Packet Printing settings
@@ -3122,7 +3123,7 @@
    */
   function placePhonics(s) {
     const p = parsePhonics(s);
-    if (p.band !== null) return p;
+    if (p.band !== null || !STATE.phonicsEstimate) return p;
 
     const refs = getPhonicsRefs();
     let pool = refs.filter(function(r) { return r.s.grade === s.grade && s.grade !== 'Unassigned'; });
@@ -3178,7 +3179,8 @@
    * Groups students by the phonics skill they need next, regardless of grade.
    *  - More skills than groups: merges neighboring skills, closest skills first, then smallest groups.
    *  - Fewer skills than groups: splits groups of more than 8, lower scores first.
-   *  - Students without a usable score join the group that placePhonics() estimates, listed last.
+   *  - Students without a usable score get their own group, added after the phonics and math groups (a 10th group
+   *    when 9 are chosen). With STATE.phonicsEstimate on, they join the group placePhonics() estimates instead.
    *  - Students who passed stay separate from phonics groups and are grouped by IXL (math) score instead:
    *    furthest below their own grade's MOY IXL goal first. Passed students without an IXL score go last.
    */
@@ -3264,10 +3266,14 @@
       };
     });
     if (unplaced.length) {
+      const noScore = !STATE.phonicsEstimate;
       groups.push({
         id: 'PENDING',
-        title: 'No usable phonics score',
-        desc: 'No surveyed students to compare with, or no recognized grade. Ordered by distance from own grade\'s ' + STATE.subject + ' goal',
+        title: (noScore ? 'Group ' + (groups.length + 1) + ': ' : '') + 'No phonics score',
+        shortTitle: noScore ? 'Group ' + (groups.length + 1) + ': No phonics score' : undefined,
+        desc: noScore
+          ? 'Not surveyed yet, or the entry needs checking. Survey to place them in a skill group. Ordered by distance from own grade\'s ' + STATE.subject + ' goal'
+          : 'No surveyed students to compare with, or no recognized grade. Ordered by distance from own grade\'s ' + STATE.subject + ' goal',
         color: '#64748b',
         pillCls: 't-miss',
         members: unplaced.sort(byNeed).map(function(it) { return it.s; })
@@ -3336,6 +3342,8 @@
     const build = getTutoringMode() === 'PHONICS' ? buildPhonicsGroups : buildGoalGapGroups;
     const k = Math.max(1, Math.min(9, Number(maxGroups) || 9));
     const groups = build(tutStudents, k);
+    // Phonics grouping keeps students without a score in their own extra group (the 10th when 9 are chosen)
+    if (build === buildPhonicsGroups && !STATE.phonicsEstimate) return groups;
     if (groups.length <= k) return groups;
     if (k > 1) return build(tutStudents, k - 1);
     // One group only: everyone goes in it, with unscored students last
@@ -3492,9 +3500,9 @@
         '<div>' +
           '<h2 class="card-title">Tutoring Groups \u2014 ' + (mode === 'PHONICS' ? 'Phonics' : esc(subj)) + ' (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
           '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). Click a group\'s name to rename it for everyone (saved in the spreadsheet). ' + (mode === 'PHONICS'
-            ? 'Grouped by the CORE Phonics Survey skill each student needs next; students who passed the survey are grouped by IXL math score. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. <strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.'
+            ? 'Grouped by the CORE Phonics Survey skill each student needs next; students who passed the survey are grouped by IXL math score. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. ' + (STATE.phonicsEstimate ? '<strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.' : 'Students with no phonics score are kept in their own group, added after the ' + STATE.tutoringMaxGroups + ' you choose.')
             : 'Split into up to 9 groups by how far each student is from their own grade\'s MOY ' + esc(subj) + ' goal. Switch the assessment at the top to group by the other.') +
-            ' Never more than 9 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
+            (mode === 'PHONICS' && !STATE.phonicsEstimate ? '' : ' Never more than 9 groups in total, including students without a usable score.') + ' Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;" class="no-print">' +
           '<select class="select-pill" aria-label="Number of Tutoring Groups" onchange="STATE.tutoringMaxGroups=Number(this.value);render();">' + groupCountOpts + '</select>' +
@@ -3502,6 +3510,10 @@
             (showPhonics ? '<button class="seg-btn' + (mode === 'PHONICS' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'PHONICS\';render();">Phonics Skill</button>' : '') +
             '<button class="seg-btn' + (mode === 'GOAL_GAP' ? ' active' : '') + '" onclick="STATE.tutoringSortMode=\'GOAL_GAP\';render();">' + esc(subj) + ' Goal Gap</button>' +
           '</div>' +
+          (mode === 'PHONICS' ? '<div class="seg-control" title="Where students with no phonics score go">' +
+            '<button class="seg-btn' + (!STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=false;render();">No score: own group</button>' +
+            '<button class="seg-btn' + (STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=true;render();">Estimate from DIBELS</button>' +
+          '</div>' : '') +
           '<button class="btn btn-primary" onclick="triggerDashboardPrint(false)">&#128424; Print Groups</button>' +
         '</div>' +
       '</div>' +

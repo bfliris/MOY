@@ -666,9 +666,16 @@
     .print-show { display: none; }
     .tg-name-input {
       width: 100%; font: inherit; font-weight: 800; font-size: 14px; background: transparent;
-      border: 1px dashed transparent; border-radius: 6px; padding: 2px 4px; margin-left: -5px;
+      border: 1px dashed transparent; border-radius: 6px; padding: 2px 4px; margin-left: -5px; text-overflow: ellipsis;
     }
     .tg-name-input:hover { border-color: #cbd5e1; }
+    .tg-board .pace-stu-row { cursor: grab; }
+    .tg-board .pace-stu-row.tg-dragging { opacity: 0.45; }
+    .tg-board .pace-col.tg-drop { outline: 3px dashed #6366f1; outline-offset: -3px; background: #eef2ff; }
+    .tg-moved { display: inline-block; font-size: 10px; font-weight: 700; color: #4f46e5; background: #eef2ff; border-radius: 999px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
+    .tg-sync { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; margin-top: 10px; }
+    .tg-sync.ok { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+    .tg-sync.off { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
     .tg-name-input:focus { border-color: #94a3b8; background: #fff; outline: none; }
 
     /* ==================== TEACHER HOMEROOM PDF PACKET STYLES ==================== */
@@ -3285,6 +3292,17 @@
   /* Custom tutoring group names, shared by everyone through the hidden _TutoringGroups tab of the spreadsheet.
      Keyed by grouping mode, group slot and the Grade/Homeroom filter (plus a teacher's own roster), so a name stays
      with "Group 3" of a given roster even when its students change. A blank name restores the default. */
+  /** Identifies one set of groups: grouping mode, filters and (for teachers / grade teams) the user's roster. */
+  function getTutoringScope() {
+    const mode = getTutoringMode();
+    const g = (document.getElementById('fGrade') || {}).value || 'ALL';
+    const hr = (document.getElementById('fHomeroom') || {}).value || 'ALL';
+    const u = DATA.user || {};
+    const own = u.role === 'teacher' ? ' | HR ' + (u.allowedHomerooms || []).slice().sort().join(',')
+      : (u.role === 'grade team' ? ' | Gr ' + (u.allowedGrades || []).slice().sort().join(',') : '');
+    return (mode === 'PHONICS' ? 'PHONICS' : mode + ' ' + STATE.subject) + ' | Grade ' + g + ' | HR ' + hr + own;
+  }
+
   function getTutoringNameKey(groupId) {
     const mode = getTutoringMode();
     const g = (document.getElementById('fGrade') || {}).value || 'ALL';
@@ -3306,14 +3324,14 @@
     if (v === (before || '')) { render(); return; }
     if (v) names[key] = v; else delete names[key];
     render();
-    if (typeof google === 'undefined' || !google.script || !google.script.run) return; // preview: this session only
+    if (typeof google === 'undefined' || !google.script || !google.script.run) { syncTutoringColumn(true); return; } // preview: this session only
     const tab = DATA.sheetName;
     google.script.run
       .withSuccessHandler(function(saved) {
         if (DATA.sheetName !== tab) return;
         DATA.tutoringGroupNames = saved || {};
         showToast(v ? 'Group name saved' : 'Group name reset');
-        if (STATE.view === 'TUTORING_GROUPS') render();
+        if (STATE.view === 'TUTORING_GROUPS') { render(); syncTutoringColumn(true); }
       })
       .withFailureHandler(function(err) {
         if (before) names[key] = before; else delete names[key];
@@ -3321,6 +3339,159 @@
         if (STATE.view === 'TUTORING_GROUPS') render();
       })
       .saveTutoringGroupName(tab, key, v);
+  }
+
+  /* ---------- Drag-and-drop moves, shared through the hidden _TutoringMoves tab ---------- */
+  let TUTORING_LAST = null; // { scope, computed: { studentKey: groupId }, groups } from the last render
+
+  function getScopeMoves(scope) {
+    const all = DATA.tutoringMoves || (DATA.tutoringMoves = {});
+    return all[scope] || (all[scope] = {});
+  }
+
+  /** Moves hand-placed students into their chosen group (listed last there). Moves to a group that no longer exists are ignored. */
+  function applyTutoringMoves(groups, scope) {
+    const moves = getScopeMoves(scope);
+    const byId = {}, computed = {};
+    groups.forEach(function(g) {
+      byId[g.id] = g;
+      g.members.forEach(function(s) { computed[s.student_key] = g.id; });
+    });
+    const moved = [];
+    groups.forEach(function(g) {
+      g.members = g.members.filter(function(s) {
+        const to = moves[s.student_key];
+        if (to && to !== g.id && byId[to]) { moved.push({ s: s, to: byId[to] }); return false; }
+        return true;
+      });
+    });
+    moved.forEach(function(m) { m.s._tgMoved = true; m.to.members.push(m.s); });
+    groups.forEach(function(g) { g.members.forEach(function(s) { if (!moved.some(function(m) { return m.s === s; })) s._tgMoved = false; }); });
+    return { groups: groups, computed: computed };
+  }
+
+  /** What the "Tutoring Group" column should say for every student in the current filter. */
+  function getTutoringColumnUpdates(onlyChanged) {
+    if (!TUTORING_LAST) return [];
+    const want = {};
+    TUTORING_LAST.groups.forEach(function(g) { g.members.forEach(function(s) { want[s.student_key] = g.title; }); });
+    return FILTERED.map(function(s) {
+      return { sheetRow: s.sheetRow, studentKey: s.student_key, group: want[s.student_key] || '' };
+    }).filter(function(u) {
+      if (!onlyChanged) return true;
+      const s = FILTERED.find(function(x) { return x.student_key === u.studentKey; });
+      return String(s.tutoringGroup || '') !== u.group;
+    });
+  }
+
+  function markColumnSaved(updates) {
+    const byKey = {};
+    updates.forEach(function(u) { byKey[u.studentKey] = u.group; });
+    DATA.students.forEach(function(s) { if (byKey.hasOwnProperty(s.student_key)) s.tutoringGroup = byKey[s.student_key]; });
+  }
+
+  function hasScriptRunner() {
+    return typeof google !== 'undefined' && google.script && google.script.run;
+  }
+
+  let TUTORING_SAVING = false;
+
+  /** Writes the current groups to the spreadsheet's Tutoring Group column (only cells that differ). */
+  function syncTutoringColumn(silent) {
+    const updates = getTutoringColumnUpdates(true);
+    if (!updates.length) { if (!silent) showToast('The spreadsheet already matches these groups'); return; }
+    if (!hasScriptRunner()) { markColumnSaved(updates); if (STATE.view === 'TUTORING_GROUPS') render(); return; }
+    const tab = DATA.sheetName;
+    TUTORING_SAVING = true;
+    google.script.run
+      .withSuccessHandler(function() {
+        TUTORING_SAVING = false;
+        if (DATA.sheetName !== tab) return;
+        markColumnSaved(updates);
+        showToast('Spreadsheet updated: ' + updates.length + ' student' + (updates.length === 1 ? '' : 's'));
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .withFailureHandler(function(err) {
+        TUTORING_SAVING = false;
+        showToast('Could not update the spreadsheet: ' + (err && err.message ? err.message : err));
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .saveTutoringGroupColumn(tab, updates);
+    render();
+  }
+
+  /** Saves a change to the moves for the current scope, then writes the column so the sheet matches the screen. */
+  function commitTutoringMoves(changes, clearScope, undo) {
+    const scope = TUTORING_LAST ? TUTORING_LAST.scope : getTutoringScope();
+    render();
+    const updates = getTutoringColumnUpdates(true);
+    if (!hasScriptRunner()) { markColumnSaved(updates); render(); return; }
+    const tab = DATA.sheetName;
+    TUTORING_SAVING = true;
+    render();
+    google.script.run
+      .withSuccessHandler(function(res) {
+        TUTORING_SAVING = false;
+        if (DATA.sheetName !== tab) return;
+        DATA.tutoringMoves = (res && res.moves) || {};
+        markColumnSaved(updates);
+        showToast(clearScope ? 'Moves undone and spreadsheet updated' : 'Moved and saved to the spreadsheet');
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .withFailureHandler(function(err) {
+        TUTORING_SAVING = false;
+        undo();
+        showToast('Could not save the move: ' + (err && err.message ? err.message : err));
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .saveTutoringMoves(tab, scope, changes, Boolean(clearScope), updates);
+  }
+
+  function moveTutoringStudent(studentKey, groupId) {
+    if (!TUTORING_LAST || TUTORING_SAVING) return;
+    const scope = TUTORING_LAST.scope, moves = getScopeMoves(scope);
+    const current = moves[studentKey] || TUTORING_LAST.computed[studentKey];
+    if (!studentKey || !groupId || current === groupId) return;
+    const before = moves[studentKey];
+    const target = TUTORING_LAST.computed[studentKey] === groupId ? '' : groupId; // back to its own group = no move
+    if (target) moves[studentKey] = target; else delete moves[studentKey];
+    commitTutoringMoves([{ studentKey: studentKey, groupId: target }], false, function() {
+      if (before) moves[studentKey] = before; else delete moves[studentKey];
+    });
+  }
+
+  function undoTutoringMoves() {
+    if (!TUTORING_LAST || TUTORING_SAVING) return;
+    const all = DATA.tutoringMoves || {}, scope = TUTORING_LAST.scope, before = all[scope] || {};
+    all[scope] = {};
+    commitTutoringMoves([], true, function() { all[scope] = before; });
+  }
+
+  let TG_DRAG_KEY = null;
+  function tgDragStart(ev, key) {
+    TG_DRAG_KEY = key;
+    try { ev.dataTransfer.setData('text/plain', key); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+    ev.currentTarget.classList.add('tg-dragging');
+  }
+  function tgDragEnd(ev) {
+    ev.currentTarget.classList.remove('tg-dragging');
+    document.querySelectorAll('.tg-drop').forEach(function(el) { el.classList.remove('tg-drop'); });
+  }
+  function tgDragOver(ev) {
+    if (!TG_DRAG_KEY) return;
+    ev.preventDefault();
+    try { ev.dataTransfer.dropEffect = 'move'; } catch (e) {}
+    ev.currentTarget.classList.add('tg-drop');
+  }
+  function tgDragLeave(ev) {
+    if (!ev.currentTarget.contains(ev.relatedTarget)) ev.currentTarget.classList.remove('tg-drop');
+  }
+  function tgDrop(ev, groupId) {
+    ev.preventDefault();
+    ev.currentTarget.classList.remove('tg-drop');
+    const key = TG_DRAG_KEY;
+    TG_DRAG_KEY = null;
+    moveTutoringStudent(key, groupId);
   }
 
   function applyTutoringNames(groups) {
@@ -3422,7 +3593,23 @@
     const tutStudents = FILTERED.filter(function(s) { return s.tutoring === true; });
     const mode = getTutoringMode();
     const showPhonics = hasPhonicsData();
-    const groups = applyTutoringNames(buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups));
+    const scope = getTutoringScope();
+    const placed = applyTutoringMoves(buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups), scope);
+    const groups = applyTutoringNames(placed.groups);
+    TUTORING_LAST = { scope: scope, computed: placed.computed, groups: groups };
+    const moveCount = groups.reduce(function(t, g) { return t + g.members.filter(function(s) { return s._tgMoved; }).length; }, 0);
+    const pendingCol = getTutoringColumnUpdates(true);
+    const syncBar = '<div class="tg-sync no-print ' + (pendingCol.length || TUTORING_SAVING ? 'off' : 'ok') + '">' +
+      '<span>' + (TUTORING_SAVING ? '&#8987; Saving to the spreadsheet\u2026'
+        : (pendingCol.length
+          ? '&#9888; The spreadsheet\'s <strong>Tutoring Group</strong> column differs from these groups for ' + pendingCol.length + ' student' + (pendingCol.length === 1 ? '' : 's') + '.'
+          : '&#10003; The spreadsheet\'s <strong>Tutoring Group</strong> column matches these groups.')) +
+        ' Drag a student onto another group to move them; moves and names are saved for everyone.' +
+        (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>' +
+      '<span style="display:flex;gap:6px;">' +
+        (moveCount ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="undoTutoringMoves()">Undo all moves</button>' : '') +
+        (pendingCol.length ? '<button class="btn btn-primary" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="syncTutoringColumn(false)">Save groups to spreadsheet</button>' : '') +
+      '</span></div>';
     const groupLookup = {};
     groups.forEach(function(g) {
       g.members.forEach(function(s) { groupLookup[s.sheetRow] = g; });
@@ -3440,9 +3627,10 @@
         const score = toFinNum(a.moyScore);
         const diff = toFinNum(a.moyTargetDiff);
 
-        return '<div class="pace-stu-row" onclick="openDrawer(' + s.sheetRow + ')">' +
+        return '<div class="pace-stu-row" draggable="true" title="Drag to another group to move. Click for details."' +
+            ' ondragstart="tgDragStart(event, ' + jsArg(s.student_key) + ')" ondragend="tgDragEnd(event)" onclick="openDrawer(' + s.sheetRow + ')">' +
           '<div style="min-width:0;">' +
-            '<div style="font-weight:750;color:var(--text);">' + (idx + 1) + '. ' + esc(s.name) + '</div>' +
+            '<div style="font-weight:750;color:var(--text);">' + (idx + 1) + '. ' + esc(s.name) + (s._tgMoved ? '<span class="tg-moved">Moved</span>' : '') + '</div>' +
             '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + '</div>' +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
@@ -3453,7 +3641,8 @@
         '</div>';
       }).join('');
 
-      return '<div class="pace-col" style="border-top:4px solid ' + def.color + ';">' +
+      return '<div class="pace-col" style="border-top:4px solid ' + def.color + ';"' +
+          ' ondragover="tgDragOver(event)" ondragleave="tgDragLeave(event)" ondrop="tgDrop(event, ' + jsArg(def.id) + ')">' +
         '<div class="pace-head">' +
           '<div>' +
             '<input class="tg-name-input no-print" style="color:' + def.color + ';" value="' + esc(def.title) + '" placeholder="' + esc(def.defaultTitle) + '"' +
@@ -3517,9 +3706,10 @@
           '<button class="btn btn-primary" onclick="triggerDashboardPrint(false)">&#128424; Print Groups</button>' +
         '</div>' +
       '</div>' +
+      syncBar +
     '</div>' +
 
-    '<div class="pace-board" style="margin-bottom:16px;">' + colsHtml + '</div>' +
+    '<div class="pace-board tg-board" style="margin-bottom:16px;">' + colsHtml + '</div>' +
 
     '<div class="card">' +
       '<div class="card-header"><h3 class="card-title">Tutoring Roster by Need \u2014 ' + esc(subj) + ' (' + sortedAllTutoring.length + ')</h3></div>' +

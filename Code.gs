@@ -8,10 +8,14 @@
 const SPREADSHEET_ID = 'PASTE_YOUR_SPREADSHEET_ID_HERE';
 
 // Legacy tabs ignored when scanning for student data tabs
-const IGNORED_TABS = ['_actions', '_groupmoves', '_tutoringgroups', 'staff', 'config', 'cutoffs'];
+const IGNORED_TABS = ['_actions', '_groupmoves', '_tutoringgroups', '_tutoringmoves', 'staff', 'config', 'cutoffs'];
 
 // Hidden tab holding custom tutoring group names (Data Tab | Group Key | Name | Updated By | Updated At)
 const TUTORING_NAMES_TAB = '_TutoringGroups';
+// Hidden tab holding students moved by hand between tutoring groups (Data Tab | Scope | Student Key | Group ID | Updated By | Updated At)
+const TUTORING_MOVES_TAB = '_TutoringMoves';
+// Column on each data tab that shows every tutoring student's current group, kept in step with the web app
+const TUTORING_GROUP_HEADER = 'Tutoring Group';
 
 // Default thresholds (automatically overridden if you add an optional 'Config' tab with name | value columns)
 const DEFAULT_SETTINGS = {
@@ -170,6 +174,7 @@ function getLiveDashboardData(requestedTabName) {
       asOfDate: todayIso,
       hasGradesPopulated: false,
       tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
+      tutoringMoves: readTutoringMoves_(ss, sheet.getName()),
       students: []
     };
   }
@@ -262,6 +267,7 @@ function getLiveDashboardData(requestedTabName) {
       homeroom: homeroom,
       tutoring: tutoring,
       tutoringRaw: tutoringRaw || '#N/A',
+      tutoringGroup: getStr(r, TUTORING_GROUP_HEADER.toLowerCase()),
       // CORE Phonics Survey as typed: section letter (or PASS) and score. Interpreted by parsePhonics() in Index.html
       phonics: { section: getStr(r, 'cp moy s'), score: getStr(r, 'cp moy #') },
       history: readHistory_(historyCols, r, getStr, getNum),
@@ -292,6 +298,7 @@ function getLiveDashboardData(requestedTabName) {
     hasGradesPopulated: gradedStudentCount > 0,
     historyColumns: historyCols,
     tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
+    tutoringMoves: readTutoringMoves_(ss, sheet.getName()),
     students: students,
     comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
   };
@@ -742,4 +749,130 @@ function saveTutoringGroupName(dataTab, groupKey, name) {
     lock.releaseLock();
   }
   return readTutoringGroupNames_(ss, dataTab);
+}
+
+/* ==========================================================================
+   TUTORING GROUP MOVES (drag and drop) AND THE "TUTORING GROUP" COLUMN
+   ========================================================================== */
+
+function getOrCreateHiddenTab_(ss, name, headers) {
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.hideSheet();
+  }
+  return sh;
+}
+
+function withDocLock_(fn) {
+  const lock = LockService.getDocumentLock() || LockService.getScriptLock();
+  lock.waitLock(15000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/** { scope: { studentKey: groupId } } for one data tab. */
+function readTutoringMoves_(ss, dataTab) {
+  const sh = ss.getSheetByName(TUTORING_MOVES_TAB);
+  const out = {};
+  if (!sh || sh.getLastRow() < 2) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 4).getDisplayValues().forEach(function(r) {
+    if (String(r[0]) !== dataTab || !r[1] || !r[2] || !r[3]) return;
+    (out[r[1]] = out[r[1]] || {})[r[2]] = r[3];
+  });
+  return out;
+}
+
+/**
+ * Records hand moves for one grouping scope. moves: [{ studentKey, groupId }]; a blank groupId removes the
+ * student's move (back to the computed group). clearScope: true first removes every move in the scope.
+ * Then writes the Tutoring Group column (see writeTutoringGroupColumn_). Returns { moves, written }.
+ */
+function saveTutoringMoves(dataTab, scope, moves, clearScope, columnUpdates) {
+  const ss = getTargetSpreadsheet_();
+  const userInfo = resolveUserRole_(ss);
+  if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
+  dataTab = String(dataTab || '').trim();
+  scope = String(scope || '').trim().slice(0, 300);
+  if (!dataTab || !scope || !ss.getSheetByName(dataTab)) throw new Error('Unknown data tab.');
+  const allowedKeys = getAccessibleStudentKeys_(ss.getSheetByName(dataTab), userInfo);
+
+  return withDocLock_(function() {
+    const sh = getOrCreateHiddenTab_(ss, TUTORING_MOVES_TAB, ['Data Tab', 'Scope', 'Student Key', 'Group ID', 'Updated By', 'Updated At']);
+    const last = sh.getLastRow();
+    const vals = last >= 2 ? sh.getRange(2, 1, last - 1, 6).getValues() : [];
+    let rows = vals.filter(function(r) {
+      if (String(r[0]) !== dataTab || String(r[1]) !== scope) return true;
+      if (!clearScope) return true;
+      return !allowedKeys[String(r[2])]; // only remove moves for students this user can see
+    });
+    (moves || []).forEach(function(m) {
+      const key = String(m.studentKey || '');
+      const gid = String(m.groupId || '').slice(0, 60);
+      if (!allowedKeys[key]) return;
+      rows = rows.filter(function(r) { return !(String(r[0]) === dataTab && String(r[1]) === scope && String(r[2]) === key); });
+      if (gid) rows.push([dataTab, scope, key, gid, userInfo.email || '', new Date()]);
+    });
+    if (last >= 2) sh.getRange(2, 1, last - 1, 6).clearContent();
+    if (rows.length) sh.getRange(2, 1, rows.length, 6).setValues(rows);
+    const written = writeTutoringGroupColumn_(ss, dataTab, userInfo, columnUpdates || []);
+    return { moves: readTutoringMoves_(ss, dataTab), written: written };
+  });
+}
+
+/** Writes the Tutoring Group column only. updates: [{ sheetRow, studentKey, group }]. Returns how many cells changed. */
+function saveTutoringGroupColumn(dataTab, updates) {
+  const ss = getTargetSpreadsheet_();
+  const userInfo = resolveUserRole_(ss);
+  if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
+  return withDocLock_(function() { return writeTutoringGroupColumn_(ss, String(dataTab || ''), userInfo, updates || []); });
+}
+
+/** Student keys (as the dashboard builds them) that this user may see on a data tab. */
+function getAccessibleStudentKeys_(sheet, userInfo) {
+  const vals = sheet.getDataRange().getDisplayValues();
+  const head = vals[0].map(function(h) { return String(h || '').trim().replace(/\s+/g, ' ').toLowerCase(); });
+  const idC = head.indexOf('student id'), gC = head.indexOf('grade'), hC = head.indexOf('homeroom');
+  const out = {};
+  for (let i = 1; i < vals.length; i++) {
+    const key = (idC !== -1 && String(vals[i][idC]).trim()) || ('ROW-' + (i + 1));
+    const grade = normalizeGrade_(gC !== -1 ? String(vals[i][gC]).trim() : '');
+    const hr = (hC !== -1 && String(vals[i][hC]).trim()) || 'Unassigned';
+    if (canAccessStudent_(userInfo, grade, hr)) out[key] = i + 1;
+  }
+  return out;
+}
+
+/**
+ * Puts each student's group name in the data tab's "Tutoring Group" column, adding the column after the last one
+ * if needed. Rows are found by Student ID, so the write lands on the right student even if the tab was re-sorted.
+ * Only students the user can see are written. Names are stored as text, never as formulas.
+ */
+function writeTutoringGroupColumn_(ss, dataTab, userInfo, updates) {
+  if (!updates.length) return 0;
+  const sheet = ss.getSheetByName(dataTab);
+  if (!sheet) throw new Error('Unknown data tab.');
+  const lastCol = sheet.getLastColumn();
+  const head = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function(h) { return String(h || '').trim().replace(/\s+/g, ' ').toLowerCase(); });
+  let col = head.indexOf(TUTORING_GROUP_HEADER.toLowerCase()) + 1;
+  if (!col) {
+    col = lastCol + 1;
+    sheet.getRange(1, col).setValue(TUTORING_GROUP_HEADER).setFontWeight('bold');
+  }
+  const keyRows = getAccessibleStudentKeys_(sheet, userInfo);
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const range = sheet.getRange(2, col, lastRow - 1, 1);
+  const cur = range.getValues();
+  let changed = 0;
+  updates.forEach(function(u) {
+    const row = keyRows[String(u.studentKey || '')];
+    if (!row) return;
+    let v = String(u.group || '').trim().slice(0, 120);
+    if (/^[=+\-@]/.test(v)) v = "'" + v;
+    if (String(cur[row - 2][0]) !== v) { cur[row - 2][0] = v; changed++; }
+  });
+  if (changed) range.setValues(cur);
+  return changed;
 }

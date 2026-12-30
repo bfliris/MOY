@@ -12,11 +12,10 @@ const IGNORED_TABS = ['_actions', '_groupmoves', 'staff', 'config', 'cutoffs'];
 
 // Default thresholds (automatically overridden if you add an optional 'Config' tab with name | value columns)
 const DEFAULT_SETTINGS = {
-  CHRONIC_ABSENCE_MAX_ATTN_PCT: 90.0, // <= 90.0% YTD attendance (10%+ days missed) = Chronic Absence
   DIBELS_NEAR_BENCHMARK_PTS: 10,      // 1 to 10 points below MOY Core cutoff = Near Benchmark
   IXL_NEAR_BENCHMARK_PTS: null,       // Set a number (e.g. 20) in Config or here only if school enables IXL near-benchmark
   PASS_PUSH_MAX_GROWTH_PCT: 150,      // Test Outlook 'Needs a push': needs up to 150% of typical MOY->EOY growth to reach the EOY goal
-  MIN_DEMOGRAPHIC_GROUP_SIZE: 10      // Hide demographic groups < 10 (+ complementary group)
+  MIN_DEMOGRAPHIC_GROUP_SIZE: 10      // Teacher packet comparisons: hide school/grade scopes with fewer students than this
 };
 
 /**
@@ -109,7 +108,6 @@ function loadSettings_(ss) {
     const v = String(r[1] || '').trim();
     if (!k || v === '') return;
     const num = Number(v);
-    if (k === 'chronic_absence_pct' && Number.isFinite(num)) cfg.CHRONIC_ABSENCE_MAX_ATTN_PCT = 100 - num;
     if (k === 'dibels_near_benchmark_pts' && Number.isFinite(num)) cfg.DIBELS_NEAR_BENCHMARK_PTS = num;
     if (k === 'ixl_near_benchmark_pts' && Number.isFinite(num)) cfg.IXL_NEAR_BENCHMARK_PTS = num;
     if (k === 'pass_push_max_growth_pct' && Number.isFinite(num) && num > 100) cfg.PASS_PUSH_MAX_GROWTH_PCT = num;
@@ -168,8 +166,7 @@ function getLiveDashboardData(requestedTabName) {
       availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
       asOfDate: todayIso,
       hasGradesPopulated: false,
-      students: [],
-      demographics: null
+      students: []
     };
   }
 
@@ -210,25 +207,6 @@ function getLiveDashboardData(requestedTabName) {
     return Number.isFinite(n) ? n : null;
   }
 
-  function getAttnPct(r, colName) {
-    const idx = colMap[colName];
-    if (idx === undefined) return null;
-    const disp = String(dispVals[r][idx] || '').trim();
-    const raw = rawVals[r][idx];
-    if (!disp && (raw === '' || raw === null)) return null;
-    if (disp.charAt(0) === '#') return null;
-    if (disp.indexOf('%') !== -1) {
-      const p = parseFloat(disp.replace('%', '').replace(/,/g, '').trim());
-      return Number.isFinite(p) ? Math.round(p * 100) / 100 : null;
-    }
-    if (typeof raw === 'number' && Number.isFinite(raw)) {
-      const val = raw <= 1.05 ? raw * 100 : raw;
-      return Math.round(val * 100) / 100;
-    }
-    const f = parseFloat(disp);
-    return Number.isFinite(f) ? Math.round(f * 100) / 100 : null;
-  }
-
   const historyCols = findHistoryColumns_(Object.keys(colMap));
 
   const students = [];
@@ -246,12 +224,6 @@ function getLiveDashboardData(requestedTabName) {
     const homeroom = getStr(r, 'homeroom') || 'Unassigned';
     const tutoringRaw = getStr(r, 'tutoring');
     const tutoring = tutoringRaw.toLowerCase() === 'yes';
-
-    const attnPct = getAttnPct(r, 'attn % ytd');
-    const unexcused = getNum(r, 'unexcused absences');
-    const totalAbs = getNum(r, 'total absences');
-    const tardies = getNum(r, 'tardies');
-    const chronicAbsent = (attnPct !== null) && (attnPct <= settings.CHRONIC_ABSENCE_MAX_ATTN_PCT);
 
     // Parse DIBELS (uses official DIBELS 8th Ed grade cutoffs when Grade is present; falls back to export level label)
     const boyDibels = parseDibels_(getStr(r, 'boy dibels level'), getNum(r, 'boy dibels score'), grade, 'BOY');
@@ -277,23 +249,6 @@ function getLiveDashboardData(requestedTabName) {
     const studentKey = rawId || ('ROW-' + sheetRow);
     const displayName = rawName || ('Student #' + (students.length + 1) + ' (Row ' + sheetRow + ')');
 
-    // Optional dedicated Math columns (falls back to IXL Diagnostic if no separate Math column exists)
-    const boyMathScore = getNum(r, 'boy math score');
-    const moyMathScore = getNum(r, 'moy math score');
-    const boyMathLevel = getStr(r, 'boy math level');
-    const moyMathLevel = getStr(r, 'moy math level');
-    const hasDedicatedMath = (boyMathScore !== null || moyMathScore !== null || boyMathLevel || moyMathLevel);
-    const mathEval = hasDedicatedMath
-      ? evaluateGrowthToTarget_(
-          parseIxl_(boyMathLevel, boyMathScore, grade, 'BOY'),
-          parseIxl_(moyMathLevel, moyMathScore, grade, 'MOY'),
-          'IXL',
-          grade,
-          IXL_GOALS[grade] || null,
-          settings.IXL_NEAR_BENCHMARK_PTS
-        )
-      : ixlEval;
-
     students.push({
       sheetRow: sheetRow,
       student_key: studentKey,
@@ -305,9 +260,7 @@ function getLiveDashboardData(requestedTabName) {
       tutoringRaw: tutoringRaw || '#N/A',
       // CORE Phonics Survey as typed: section letter (or PASS) and score. Interpreted by parsePhonics() in Index.html
       phonics: { section: getStr(r, 'cp moy s'), score: getStr(r, 'cp moy #') },
-      history: readHistory_(historyCols, r, getStr, getNum, getAttnPct),
-      mathScore: moyMathScore !== null ? moyMathScore : moyIxl.score,
-      mathLevel: moyMathLevel || moyIxl.rawLevel,
+      history: readHistory_(historyCols, r, getStr, getNum),
       demographics: userInfo.canSeeDemographics ? {
         race: getStr(r, 'race/ethnicity') || 'Unspecified',
         gender: getStr(r, 'gender') || 'Unspecified',
@@ -317,25 +270,12 @@ function getLiveDashboardData(requestedTabName) {
         kaiapuni: getStr(r, 'kaiapuni') || 'No',
         plan504: getStr(r, '504') || 'No'
       } : null,
-      attendance: {
-        attnPct: attnPct,
-        absencePct: attnPct !== null ? Math.round((100 - attnPct) * 100) / 100 : null,
-        unexcused: unexcused !== null ? unexcused : 0,
-        totalAbs: totalAbs !== null ? totalAbs : 0,
-        tardies: tardies !== null ? tardies : 0,
-        chronicAbsent: chronicAbsent
-      },
       assessments: {
         DIBELS: dibelsEval,
-        IXL: ixlEval,
-        MATH: mathEval
+        IXL: ixlEval
       }
     });
   }
-
-  const demographics = userInfo.canSeeDemographics
-    ? buildSuppressedDemographics_(students, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
-    : null;
 
   return {
     authorized: true,
@@ -348,8 +288,7 @@ function getLiveDashboardData(requestedTabName) {
     hasGradesPopulated: gradedStudentCount > 0,
     historyColumns: historyCols,
     students: students,
-    comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE),
-    demographics: demographics
+    comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
   };
 }
 
@@ -359,7 +298,8 @@ function getLiveDashboardData(requestedTabName) {
 
 /**
  * Finds prior-year columns: any header starting with a school year, such as "25-26 ELA MOY" or
- * "24-25 Attn % YTD". Columns without a year are always this year's data. Expects lowercase headers.
+ * "24-25 MOY Math". Columns without a year are always this year's data. Expects lowercase headers.
+ * Prior-year attendance columns are skipped on purpose (the dashboard shows assessment data only).
  * Returns { years: ['24-25', '25-26'], cols: { '25-26': { elaMoy: header, ... } }, ignored: [header] }.
  */
 function findHistoryColumns_(headers) {
@@ -373,8 +313,7 @@ function findHistoryColumns_(headers) {
     let key = null;
     if (subj && /\bgrow/.test(rest)) key = subj + 'Growth';
     else if (subj && term && !/\bscore\b/.test(rest)) key = subj + term.charAt(0).toUpperCase() + term.slice(1);
-    else if (!subj && /\b(?:attn|attendance)\b/.test(rest)) key = 'attn';
-    else if (!subj && /\babsen/.test(rest) && !/unexcused/.test(rest)) key = 'absences';
+    else if (!subj && /\b(?:attn|attendance|absen\w*|tard\w*)\b/.test(rest)) return;
 
     if (!key || (out.cols[year] && out.cols[year][key])) { out.ignored.push(header); return; }
     if (!out.cols[year]) { out.cols[year] = {}; out.years.push(year); }
@@ -385,15 +324,13 @@ function findHistoryColumns_(headers) {
 }
 
 /** One entry per prior year that has any data for this student. "null", "#N/A" and blanks count as no data. */
-function readHistory_(historyCols, r, getStr, getNum, getAttnPct) {
+function readHistory_(historyCols, r, getStr, getNum) {
   const out = [];
   historyCols.years.forEach(function(year) {
     const cols = historyCols.cols[year], e = { year: year };
     Object.keys(cols).forEach(function(key) {
       let v = null;
-      if (key === 'attn') v = getAttnPct(r, cols[key]);
-      else if (key === 'absences') v = getNum(r, cols[key]);
-      else if (key === 'elaGrowth' || key === 'mathGrowth') {
+      if (key === 'elaGrowth' || key === 'mathGrowth') {
         // ELA growth is a rating such as "2. Above Average"; math growth is points
         v = getNum(r, cols[key]);
         const text = getStr(r, cols[key]).replace(/^\d+\s*[.):-]\s*/, '');
@@ -740,49 +677,4 @@ function finalizeComparison_(comparison, userInfo, minSize) {
     });
   });
   return comparison;
-}
-
-function buildSuppressedDemographics_(students, minSize) {
-  const dims = ['race', 'sped', 'el', 'disadvantaged', 'kaiapuni', 'plan504', 'gender'];
-  const subjects = ['DIBELS', 'IXL'];
-  const out = {};
-
-  dims.forEach(function(dim) {
-    out[dim] = {};
-    subjects.forEach(function(subj) {
-      const buckets = {};
-      students.forEach(function(s) {
-        if (!s.demographics) return;
-        const k = s.demographics[dim] || 'Unspecified';
-        if (!buckets[k]) buckets[k] = { label: k, total: 0, testedMoy: 0, atBm: 0, withTraj: 0, strongTraj: 0 };
-        buckets[k].total++;
-        const a = s.assessments[subj];
-        if (a.moyHasScore) { buckets[k].testedMoy++; if (a.moyAtBenchmark) buckets[k].atBm++; }
-        if (a.growthStrong !== null) { buckets[k].withTraj++; if (a.growthStrong === true) buckets[k].strongTraj++; }
-      });
-
-      const list = Object.keys(buckets).sort().map(function(k) { return buckets[k]; });
-      const suppressedIdx = [];
-      list.forEach(function(g, idx) { if (g.total > 0 && g.total < minSize) suppressedIdx.push(idx); });
-      if (suppressedIdx.length === 1 && list.length > 1) {
-        let nextIdx = -1, smallest = Infinity;
-        list.forEach(function(g, idx) {
-          if (suppressedIdx.indexOf(idx) === -1 && g.total > 0 && g.total < smallest) { smallest = g.total; nextIdx = idx; }
-        });
-        if (nextIdx !== -1) suppressedIdx.push(nextIdx);
-      }
-
-      out[dim][subj] = list.map(function(g, idx) {
-        if (suppressedIdx.indexOf(idx) !== -1) return { label: g.label, suppressed: true };
-        return {
-          label: g.label, suppressed: false, total: g.total, testedMoy: g.testedMoy, atBm: g.atBm,
-          atBmPct: g.testedMoy ? Math.round((g.atBm / g.testedMoy) * 100) : null,
-          withTraj: g.withTraj, strongTraj: g.strongTraj,
-          strongTrajPct: g.withTraj ? Math.round((g.strongTraj / g.withTraj) * 100) : null
-        };
-      });
-    });
-  });
-
-  return out;
 }

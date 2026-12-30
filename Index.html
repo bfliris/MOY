@@ -665,6 +665,10 @@
     .print-only-banner { display: none; }
     .print-show { display: none; }
     .tg-print-sheets { display: none; }
+    .tg-attn { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: #f8fafc; font-size: 12.5px; }
+    .tg-attn-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; }
+    .tg-attn label.tg-lbl { display: block; font-size: 11.5px; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+    .tg-attn .tg-day { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; font-weight: 600; cursor: pointer; }
     .tg-print-btn { border: none; background: transparent; cursor: pointer; font-size: 14px; color: #64748b; padding: 2px 4px; border-radius: 4px; flex-shrink: 0; }
     .tg-print-btn:hover { background: #f1f5f9; color: #0f172a; }
     @page tgland { size: letter landscape; margin: 0.35in; }
@@ -3713,6 +3717,113 @@
     return groups;
   }
 
+  /* ---------- Attendance spreadsheet: one tab per group, a checkbox per tutoring day ---------- */
+  function isoLocal(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+
+  /** Defaults to Jan 11 - Mar 12 of the coming winter, Mon/Tue/Thu/Fri. */
+  function getAttendanceSettings() {
+    if (!STATE.tgAttn) {
+      const now = new Date();
+      const y = now > new Date(now.getFullYear(), 2, 12, 23, 59) ? now.getFullYear() + 1 : now.getFullYear();
+      STATE.tgAttn = { open: false, start: y + '-01-11', end: y + '-03-12', days: [1, 2, 4, 5], busy: false, url: '', error: '' };
+    }
+    return STATE.tgAttn;
+  }
+
+  /** Every chosen weekday from start to end, inclusive, as 'YYYY-MM-DD'. */
+  function getAttendanceDates(cfg) {
+    const out = [];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cfg.start) || !/^\d{4}-\d{2}-\d{2}$/.test(cfg.end)) return out;
+    const a = cfg.start.split('-').map(Number), b = cfg.end.split('-').map(Number);
+    const d = new Date(a[0], a[1] - 1, a[2]), end = new Date(b[0], b[1] - 1, b[2]);
+    while (d <= end && out.length < 200) {
+      if (cfg.days.indexOf(d.getDay()) !== -1) out.push(isoLocal(d));
+      d.setDate(d.getDate() + 1);
+    }
+    return out;
+  }
+
+  function fmtShortDate(iso) {
+    const p = iso.split('-').map(Number);
+    return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][p[1] - 1] + ' ' + p[2] + ', ' + p[0];
+  }
+
+  function setAttendanceField(field, value) {
+    const cfg = getAttendanceSettings();
+    if (field === 'day') {
+      const d = Number(value), i = cfg.days.indexOf(d);
+      if (i === -1) cfg.days.push(d); else cfg.days.splice(i, 1);
+      cfg.days.sort();
+    } else cfg[field] = value;
+    cfg.url = '';
+    cfg.error = '';
+    render();
+  }
+
+  function createAttendanceSheet() {
+    const cfg = getAttendanceSettings();
+    if (cfg.busy || !TUTORING_LAST) return;
+    const dates = getAttendanceDates(cfg);
+    const groups = TUTORING_LAST.groups.filter(function(g) { return g.members.length; }).map(function(g) {
+      return {
+        name: g.title,
+        students: g.members.map(function(s) { return { name: s.name, id: /^ROW-/.test(s.student_key) ? '' : s.student_key }; })
+      };
+    });
+    if (!groups.length) { showToast('No tutoring groups with students to export'); return; }
+    if (!dates.length) { showToast('No tutoring days fall between those dates'); return; }
+    if (!hasScriptRunner()) {
+      showToast('Creating the attendance spreadsheet works when the dashboard runs from Google Sheets');
+      return;
+    }
+    const title = 'Tutoring Attendance \u2014 ' + (DATA.sheetName || 'Groups') + ' \u2014 ' + fmtShortDate(dates[0]) + ' to ' + fmtShortDate(dates[dates.length - 1]);
+    cfg.busy = true; cfg.url = ''; cfg.error = '';
+    render();
+    google.script.run
+      .withSuccessHandler(function(res) {
+        cfg.busy = false;
+        cfg.url = (res && res.url) || '';
+        showToast('Attendance spreadsheet created');
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .withFailureHandler(function(err) {
+        cfg.busy = false;
+        cfg.error = (err && err.message) ? err.message : String(err);
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .createTutoringAttendanceSheet(title, groups, dates);
+  }
+
+  function buildAttendancePanel(groups) {
+    const cfg = getAttendanceSettings();
+    if (!cfg.open) return '';
+    const dates = getAttendanceDates(cfg);
+    const withStudents = groups.filter(function(g) { return g.members.length; });
+    const dayBox = function(d, label) {
+      return '<label class="tg-day"><input type="checkbox"' + (cfg.days.indexOf(d) !== -1 ? ' checked' : '') + ' onchange="setAttendanceField(\'day\',' + d + ')"> ' + label + '</label>';
+    };
+    return '<div class="tg-attn no-print">' +
+      '<div style="font-weight:800;font-size:13.5px;margin-bottom:4px;">&#128197; Attendance Spreadsheet</div>' +
+      '<div style="color:var(--muted);margin-bottom:10px;">Creates a new Google Sheet with a tab for each group below (Name, Student ID, then a checkbox for every tutoring day). It uses the groups exactly as shown, including moves, order and names.</div>' +
+      '<div class="tg-attn-row">' +
+        '<div><label class="tg-lbl">First day</label><input type="date" class="select-pill" value="' + esc(cfg.start) + '" onchange="setAttendanceField(\'start\', this.value)"></div>' +
+        '<div><label class="tg-lbl">Last day</label><input type="date" class="select-pill" value="' + esc(cfg.end) + '" onchange="setAttendanceField(\'end\', this.value)"></div>' +
+        '<div><label class="tg-lbl">Tutoring days</label>' + dayBox(1, 'Mon') + dayBox(2, 'Tue') + dayBox(3, 'Wed') + dayBox(4, 'Thu') + dayBox(5, 'Fri') + '</div>' +
+        '<div><button class="btn btn-primary"' + (cfg.busy || !dates.length || !withStudents.length ? ' disabled' : '') + ' onclick="createAttendanceSheet()">' +
+          (cfg.busy ? '&#8987; Creating\u2026' : 'Create Google Sheet') + '</button></div>' +
+      '</div>' +
+      '<div style="margin-top:8px;color:var(--muted);">' +
+        (dates.length
+          ? '<strong>' + withStudents.length + '</strong> tab' + (withStudents.length === 1 ? '' : 's') + ' \u2022 <strong>' + dates.length + '</strong> date column' + (dates.length === 1 ? '' : 's') + ', ' + esc(fmtShortDate(dates[0])) + ' to ' + esc(fmtShortDate(dates[dates.length - 1])) + '. Holidays are included; delete those columns in the sheet if needed.'
+          : '<span style="color:#b91c1c;">No tutoring days fall between those dates.</span>') +
+      '</div>' +
+      (cfg.url ? '<div style="margin-top:8px;padding:8px 10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">&#10003; Created: <a href="' + esc(cfg.url) + '" target="_blank" rel="noopener" style="font-weight:700;">Open the attendance spreadsheet</a></div>' : '') +
+      (cfg.error ? '<div style="margin-top:8px;padding:8px 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#991b1b;">Could not create the spreadsheet: ' + esc(cfg.error) + '</div>' : '') +
+    '</div>';
+  }
+
   /** Print every group, or only one (groupId), each on its own landscape page. */
   function printTutoringGroups(groupId) {
     document.querySelectorAll('.tg-print-sheet').forEach(function(el) {
@@ -3894,10 +4005,12 @@
             '<button class="seg-btn' + (!STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=false;render();">No score: own group</button>' +
             '<button class="seg-btn' + (STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=true;render();">Estimate from DIBELS</button>' +
           '</div>' : '') +
+          '<button class="btn' + (getAttendanceSettings().open ? ' btn-primary' : '') + '" onclick="setAttendanceField(\'open\', !getAttendanceSettings().open)" title="New Google Sheet with a tab per group and a checkbox per tutoring day">&#128197; Attendance Sheet</button>' +
           '<button class="btn btn-primary" onclick="printTutoringGroups()" title="One page per group with Phonics, DIBELS and IXL data">&#128424; Print Groups</button>' +
         '</div>' +
       '</div>' +
       syncBar +
+      buildAttendancePanel(groups) +
     '</div>' +
 
     '<div class="pace-board tg-board" style="margin-bottom:16px;">' + colsHtml + '</div>' +

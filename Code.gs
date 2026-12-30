@@ -914,3 +914,69 @@ function saveTutoringGroupOrder(dataTab, scope, groupIds, columnUpdates) {
     return { names: readTutoringGroupNames_(ss, dataTab), written: written };
   });
 }
+
+/* ==========================================================================
+   TUTORING ATTENDANCE SPREADSHEET
+   ========================================================================== */
+
+/**
+ * Creates a new Google Sheet with one tab per tutoring group: Name | Student ID | one checkbox column per date.
+ * groups: [{ name, students: [{ name, id }] }]; dates: ['2027-01-11', ...]. Shares it with the signed-in user
+ * when the script runs as someone else. Returns { url, name }.
+ */
+function createTutoringAttendanceSheet(title, groups, dates) {
+  const ss = getTargetSpreadsheet_();
+  const userInfo = resolveUserRole_(ss);
+  if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
+  groups = (groups || []).filter(function(g) { return g && (g.students || []).length; }).slice(0, 40);
+  dates = (dates || []).filter(function(d) { return /^\d{4}-\d{2}-\d{2}$/.test(String(d)); }).slice(0, 200);
+  if (!groups.length) throw new Error('No tutoring groups with students to export.');
+  if (!dates.length) throw new Error('No dates in the chosen range.');
+
+  const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const dateHeaders = dates.map(function(iso) {
+    const p = iso.split('-').map(Number);
+    const d = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+    return DAY[d.getUTCDay()] + ' ' + p[1] + '/' + p[2];
+  });
+  function safeText(v) {
+    v = String(v === null || v === undefined ? '' : v).trim();
+    return /^[=+\-@]/.test(v) ? "'" + v : v;
+  }
+
+  const name = String(title || 'Tutoring Attendance').trim().slice(0, 150) || 'Tutoring Attendance';
+  const out = SpreadsheetApp.create(name);
+  const firstSheet = out.getSheets()[0];
+  const used = {};
+  groups.forEach(function(g, gi) {
+    // Tab names: max 100 characters, no : \ / ? * [ ], unique
+    let tab = String(g.name || ('Group ' + (gi + 1))).replace(/\s*:\s*/g, ' - ').replace(/[:\\\/?*\[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90) || ('Group ' + (gi + 1));
+    let n = 2, base = tab;
+    while (used[tab.toLowerCase()]) tab = base + ' (' + (n++) + ')';
+    used[tab.toLowerCase()] = true;
+
+    const sh = out.insertSheet(tab, gi);
+    const students = g.students.slice(0, 500);
+    const header = ['Name', 'Student ID'].concat(dateHeaders);
+    const rows = students.map(function(st) {
+      return [safeText(st.name), safeText(st.id)].concat(dates.map(function() { return false; }));
+    });
+    sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold').setBackground('#e2e8f0').setWrap(true);
+    sh.getRange(2, 1, rows.length, 2).setNumberFormat('@'); // keep IDs such as 00123 as typed
+    sh.getRange(2, 1, rows.length, header.length).setValues(rows);
+    sh.getRange(2, 3, rows.length, dates.length).insertCheckboxes().setHorizontalAlignment('center');
+    sh.setFrozenRows(1);
+    sh.setFrozenColumns(2);
+    sh.setColumnWidth(1, 200);
+    sh.setColumnWidth(2, 110);
+    sh.setColumnWidths(3, dates.length, 62);
+    sh.getRange(1, 3, 1, dates.length).setHorizontalAlignment('center');
+  });
+  out.deleteSheet(firstSheet);
+
+  const owner = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  if (userInfo.email && userInfo.email !== owner) {
+    try { out.addEditor(userInfo.email); } catch (e) { /* sharing not allowed; the link still works for the owner */ }
+  }
+  return { url: out.getUrl(), name: out.getName() };
+}

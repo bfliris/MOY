@@ -664,6 +664,22 @@
 
     .print-only-banner { display: none; }
     .print-show { display: none; }
+    .tg-print-sheets { display: none; }
+    .tg-print-btn { border: none; background: transparent; cursor: pointer; font-size: 14px; color: #64748b; padding: 2px 4px; border-radius: 4px; flex-shrink: 0; }
+    .tg-print-btn:hover { background: #f1f5f9; color: #0f172a; }
+    @page tgland { size: letter landscape; margin: 0.35in; }
+    .tg-sheet-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 8px 12px; border-radius: 8px; border-left: 6px solid; background: #f8fafc; margin-bottom: 8px; }
+    .tg-sheet-title { font-size: 17px; font-weight: 800; }
+    .tg-sheet-desc { font-size: 10.5px; color: #475569; margin-top: 2px; }
+    .tg-sheet-meta { font-size: 10px; color: #475569; text-align: right; white-space: nowrap; }
+    .tg-sheet-table { width: 100%; border-collapse: collapse; font-size: 10px; table-layout: fixed; }
+    .tg-sheet-table th, .tg-sheet-table td { border: 1px solid #cbd5e1; padding: 4px 5px; text-align: left; vertical-align: middle; }
+    .tg-sheet-table thead th { background: #f1f5f9; font-size: 9px; text-transform: uppercase; letter-spacing: .02em; color: #334155; }
+    .tg-sheet-table th.tg-subj { text-align: center; font-size: 10px; color: #fff; }
+    .tg-sheet-table tbody tr:nth-child(even) td { background: #f8fafc; }
+    .tg-sheet-table .tier-pill { font-size: 8.5px; padding: 1px 5px; white-space: normal; display: inline-block; line-height: 1.25; max-width: 100%; }
+    .tg-sheet-table td { overflow-wrap: anywhere; }
+    .tg-sheet-key { font-size: 9px; color: #64748b; margin-top: 6px; }
     .tg-name-input {
       width: 100%; font: inherit; font-weight: 800; font-size: 14px; background: transparent;
       border: 1px dashed transparent; border-radius: 6px; padding: 2px 4px; margin-left: -5px; text-overflow: ellipsis;
@@ -986,6 +1002,14 @@
         display: none !important;
       }
       .print-show { display: block !important; }
+
+      /* Tutoring Groups: one landscape page per group, nothing else */
+      body.tutoring-print-mode #mainArea > *:not(.tg-print-sheets) { display: none !important; }
+      body.tutoring-print-mode .tg-print-sheets { display: block !important; }
+      body.tutoring-print-mode .tg-print-sheet { page: tgland; break-after: page; page-break-after: always; }
+      body.tutoring-print-mode .tg-print-sheet:last-child { break-after: auto; page-break-after: auto; }
+      body.tutoring-print-mode .tg-print-sheet.tg-skip { display: none !important; }
+      body.tutoring-print-mode .tg-sheet-table tr { break-inside: avoid; page-break-inside: avoid; }
       .app-shell { display: block !important; }
       body { background: #fff !important; font-size: 11px; }
       .content-area { padding: 0 !important; max-width: 100% !important; margin: 0 !important; }
@@ -1761,6 +1785,7 @@
 
     document.body.classList.toggle('parent-print-mode', STATE.view === 'PARENT_REPORTS');
     document.body.classList.toggle('teacher-packet-print-mode', STATE.view === 'PRINTING');
+    document.body.classList.toggle('tutoring-print-mode', STATE.view === 'TUTORING_GROUPS');
 
     const subjCtrl = document.getElementById('subjectControl');
     if (subjCtrl) {
@@ -3688,6 +3713,64 @@
     return groups;
   }
 
+  /** Print every group, or only one (groupId), each on its own landscape page. */
+  function printTutoringGroups(groupId) {
+    document.querySelectorAll('.tg-print-sheet').forEach(function(el) {
+      el.classList.toggle('tg-skip', Boolean(groupId) && el.getAttribute('data-gid') !== groupId);
+    });
+    triggerDashboardPrint(false);
+    setTimeout(function() {
+      document.querySelectorAll('.tg-print-sheet.tg-skip').forEach(function(el) { el.classList.remove('tg-skip'); });
+    }, 500);
+  }
+
+  /** Printable page for one tutoring group: Phonics, DIBELS and IXL for each student, for that group's teacher. */
+  function buildTutoringPrintSheet(def, gIdx, gCount, scopeLabel) {
+    function subjCells(s, subj) {
+      const a = s.assessments[subj];
+      const boy = toFinNum(a.boyScore), moy = toFinNum(a.moyScore), diff = toFinNum(a.moyTargetDiff), gain = toFinNum(a.scoreDelta);
+      return '<td>' + (boy !== null ? boy : '\u2014') + '</td>' +
+        '<td>' + miniTierPill(a.moyLevel) + ' <strong>' + (moy !== null ? moy : '\u2014') + '</strong>' +
+          (gain !== null ? '<div style="color:#64748b;font-size:9px;">Gain ' + fmtSigned(gain) + '</div>' : '') + '</td>' +
+        '<td style="font-weight:700;color:' + (diff === null ? '#94a3b8' : (diff >= 0 ? '#15803d' : '#b91c1c')) + ';">' + (diff !== null ? fmtSigned(diff) : '\u2014') + '</td>' +
+        '<td>' + pacePill(a, subj) + '</td>' +
+        '<td>' + fmtProjection(a, true) + '</td>';
+    }
+    const rows = def.members.map(function(s, i) {
+      const p = placePhonics(s);
+      return '<tr>' +
+        '<td style="text-align:center;font-weight:700;">' + (i + 1) + '</td>' +
+        '<td><strong>' + esc(s.name) + '</strong>' + (s._tgMoved ? ' <span class="tg-moved">Moved</span>' : '') + '</td>' +
+        '<td>' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + '</td>' +
+        '<td><strong>' + esc(p.text && p.text !== '\u2014' ? p.text : '\u2014') + '</strong></td>' +
+        subjCells(s, 'DIBELS') + subjCells(s, 'IXL') +
+      '</tr>';
+    }).join('');
+    const subHead = '<th>BOY</th><th>MOY</th><th>vs MOY Goal</th><th>Growth</th><th>Proj. EOY</th>';
+    return '<div class="tg-print-sheet" data-gid="' + esc(def.id) + '">' +
+      '<div class="tg-sheet-head" style="border-left-color:' + def.color + ';">' +
+        '<div><div class="tg-sheet-title" style="color:' + def.color + ';">' + esc(def.title) + '</div>' +
+          (def.customName ? '<div class="tg-sheet-desc"><strong>' + esc(def.defaultTitle) + '</strong></div>' : '') +
+          '<div class="tg-sheet-desc">' + esc(def.desc) + '</div></div>' +
+        '<div class="tg-sheet-meta"><div><strong>Tutoring Group ' + (gIdx + 1) + ' of ' + gCount + '</strong></div>' +
+          '<div>' + def.members.length + ' student' + (def.members.length === 1 ? '' : 's') + ' \u2022 ' + esc(scopeLabel) + '</div>' +
+          '<div>' + esc(DATA.sheetName || '') + ' \u2022 As of ' + esc(DATA.asOfDate || '') + '</div></div>' +
+      '</div>' +
+      '<table class="tg-sheet-table"><colgroup>' +
+        '<col style="width:3%"><col style="width:12%"><col style="width:5.5%"><col style="width:7.5%">' +
+        '<col style="width:4.5%"><col style="width:9%"><col style="width:5%"><col style="width:11%"><col style="width:6.5%">' +
+        '<col style="width:4.5%"><col style="width:9%"><col style="width:5%"><col style="width:11%"><col style="width:6.5%">' +
+      '</colgroup><thead>' +
+        '<tr><th rowspan="2">#</th><th rowspan="2">Student</th><th rowspan="2">Gr \u2022 HR</th><th rowspan="2">MOY Phonics</th>' +
+          '<th colspan="5" class="tg-subj" style="background:#1d4ed8;">DIBELS 8th Ed. (Reading)</th>' +
+          '<th colspan="5" class="tg-subj" style="background:#047857;">IXL Diagnostic (Math)</th></tr>' +
+        '<tr>' + subHead + subHead + '</tr>' +
+      '</thead><tbody>' + (rows || '<tr><td colspan="14" style="text-align:center;color:#64748b;">No students in this group.</td></tr>') + '</tbody></table>' +
+      '<div class="tg-sheet-key">vs MOY Goal = points above (+) or below (\u2212) the student\'s own grade-level MOY goal. ' +
+        'Growth = BOY\u2192MOY gain compared with expected growth. Proj. EOY = MOY score if the current pace holds (\u2713 = meets the EOY goal).</div>' +
+    '</div>';
+  }
+
   function renderTutoringGroups() {
     const subj = STATE.subject;
     const tutStudents = FILTERED.filter(function(s) { return s.tutoring === true; });
@@ -3758,7 +3841,10 @@
             (def.customName ? '<div style="font-size:11px;color:var(--muted);margin-top:1px;">' + esc(def.defaultTitle) + '</div>' : '') +
             '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">' + esc(def.desc) + '</div>' +
           '</div>' +
-          '<span class="tier-pill ' + def.pillCls + '">' + members.length + '</span>' +
+          '<span style="display:flex;align-items:center;gap:2px;">' +
+            '<button class="tg-print-btn no-print" title="Print only this group" aria-label="Print only this group" onclick="event.stopPropagation();printTutoringGroups(' + jsArg(def.id) + ')">&#128424;</button>' +
+            '<span class="tier-pill ' + def.pillCls + '">' + members.length + '</span>' +
+          '</span>' +
         '</div>' +
         '<div class="pace-roster">' +
           (rows || '<div style="text-align:center;padding:18px;color:var(--muted);font-size:12px;">No students in this tutoring group.</div>') +
@@ -3808,7 +3894,7 @@
             '<button class="seg-btn' + (!STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=false;render();">No score: own group</button>' +
             '<button class="seg-btn' + (STATE.phonicsEstimate ? ' active' : '') + '" onclick="STATE.phonicsEstimate=true;render();">Estimate from DIBELS</button>' +
           '</div>' : '') +
-          '<button class="btn btn-primary" onclick="triggerDashboardPrint(false)">&#128424; Print Groups</button>' +
+          '<button class="btn btn-primary" onclick="printTutoringGroups()" title="One page per group with Phonics, DIBELS and IXL data">&#128424; Print Groups</button>' +
         '</div>' +
       '</div>' +
       syncBar +
@@ -3821,7 +3907,16 @@
       '<div style="overflow-x:auto;"><table class="clean-table"><thead><tr>' +
         '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th><th>MOY Phonics</th><th>MOY DIBELS</th><th>MOY IXL</th><th>' + esc(subj) + ' Growth Group</th><th>' + esc(subj) + ' Projected EOY</th>' +
       '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
-    '</div>';
+    '</div>' +
+
+    // Print-only: one page per group for the teacher who runs it
+    (function() {
+      const g = (document.getElementById('fGrade') || {}).value || 'ALL';
+      const hr = (document.getElementById('fHomeroom') || {}).value || 'ALL';
+      const scopeLabel = 'Grade ' + (g === 'ALL' ? 'All' : g) + ', ' + (hr === 'ALL' ? 'all homerooms' : 'HR ' + hr);
+      const withStudents = groups.filter(function(d) { return d.members.length; });
+      return '<div class="tg-print-sheets">' + withStudents.map(function(d, i) { return buildTutoringPrintSheet(d, groups.indexOf(d), groups.length, scopeLabel); }).join('') + '</div>';
+    })();
   }
 
   /* ==================== VIEW 6: PRINTABLE PARENT INFORMATION REPORTS (ONE ASSESSMENT PER PAGE) ==================== */

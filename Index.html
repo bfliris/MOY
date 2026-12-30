@@ -663,6 +663,13 @@
     }
 
     .print-only-banner { display: none; }
+    .print-show { display: none; }
+    .tg-name-input {
+      width: 100%; font: inherit; font-weight: 800; font-size: 14px; background: transparent;
+      border: 1px dashed transparent; border-radius: 6px; padding: 2px 4px; margin-left: -5px;
+    }
+    .tg-name-input:hover { border-color: #cbd5e1; }
+    .tg-name-input:focus { border-color: #94a3b8; background: #fff; outline: none; }
 
     /* ==================== TEACHER HOMEROOM PDF PACKET STYLES ==================== */
     .hr-chip-grid {
@@ -966,6 +973,7 @@
       .sidebar, .control-bar, .no-print, .info-banner, .drawer-backdrop, .viz-tooltip, .toast {
         display: none !important;
       }
+      .print-show { display: block !important; }
       .app-shell { display: block !important; }
       body { background: #fff !important; font-size: 11px; }
       .content-area { padding: 0 !important; max-width: 100% !important; margin: 0 !important; }
@@ -3268,6 +3276,38 @@
     return groups;
   }
 
+  /* Custom tutoring group names, saved in this browser. Keyed by grouping mode and group slot, so a name stays
+     with "Group 3" of phonics grouping even when its students change. A blank name restores the default. */
+  const TUTORING_NAMES_KEY = 'moyTutoringGroupNames';
+
+  function getTutoringNameKey(groupId) {
+    const mode = getTutoringMode();
+    return mode === 'PHONICS' ? 'PHONICS:' + groupId : mode + ':' + STATE.subject + ':' + groupId;
+  }
+
+  function loadTutoringNames() {
+    try { return JSON.parse(window.localStorage.getItem(TUTORING_NAMES_KEY) || '{}') || {}; } catch (e) { return STATE.tutoringNamesFallback || {}; }
+  }
+
+  function setTutoringGroupName(key, value) {
+    const names = loadTutoringNames();
+    const v = String(value || '').trim().slice(0, 80);
+    if (v) names[key] = v; else delete names[key];
+    try { window.localStorage.setItem(TUTORING_NAMES_KEY, JSON.stringify(names)); } catch (e) { STATE.tutoringNamesFallback = names; }
+    render();
+  }
+
+  function applyTutoringNames(groups) {
+    const names = loadTutoringNames();
+    groups.forEach(function(g) {
+      g.nameKey = getTutoringNameKey(g.id);
+      g.defaultTitle = g.title;
+      const custom = names[g.nameKey];
+      if (custom) { g.title = custom; g.shortTitle = custom; g.customName = true; }
+    });
+    return groups;
+  }
+
   /**
    * Builds the tutoring groups for the current mode. Staffing caps the total, so students without a
    * usable score take up one of the maxGroups slots instead of being added as an extra group.
@@ -3354,7 +3394,7 @@
     const tutStudents = FILTERED.filter(function(s) { return s.tutoring === true; });
     const mode = getTutoringMode();
     const showPhonics = hasPhonicsData();
-    const groups = buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups);
+    const groups = applyTutoringNames(buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups));
     const groupLookup = {};
     groups.forEach(function(g) {
       g.members.forEach(function(s) { groupLookup[s.sheetRow] = g; });
@@ -3388,7 +3428,12 @@
       return '<div class="pace-col" style="border-top:4px solid ' + def.color + ';">' +
         '<div class="pace-head">' +
           '<div>' +
-            '<div style="font-weight:800;font-size:14px;color:' + def.color + ';">' + esc(def.title) + '</div>' +
+            '<input class="tg-name-input no-print" style="color:' + def.color + ';" value="' + esc(def.title) + '" placeholder="' + esc(def.defaultTitle) + '"' +
+              ' title="Click to rename this group. Clear the name to restore the default." aria-label="Tutoring group name"' +
+              ' onkeydown="if(event.key===\'Enter\')this.blur();if(event.key===\'Escape\'){this.value=' + jsArg(def.title) + ';this.blur();}"' +
+              ' onchange="setTutoringGroupName(' + jsArg(def.nameKey) + ', this.value)">' +
+            '<div class="print-show" style="font-weight:800;font-size:14px;color:' + def.color + ';">' + esc(def.title) + '</div>' +
+            (def.customName ? '<div style="font-size:11px;color:var(--muted);margin-top:1px;">' + esc(def.defaultTitle) + '</div>' : '') +
             '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">' + esc(def.desc) + '</div>' +
           '</div>' +
           '<span class="tier-pill ' + def.pillCls + '">' + members.length + '</span>' +
@@ -3426,7 +3471,7 @@
       '<div class="card-header">' +
         '<div>' +
           '<h2 class="card-title">Tutoring Groups \u2014 ' + (mode === 'PHONICS' ? 'Phonics' : esc(subj)) + ' (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
-          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). ' + (mode === 'PHONICS'
+          '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). Click a group\'s name to rename it; names are saved in this browser. ' + (mode === 'PHONICS'
             ? 'Grouped by the CORE Phonics Survey skill each student needs next; students who passed the survey are grouped by IXL math score. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. <strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.'
             : 'Split into up to 9 groups by how far each student is from their own grade\'s MOY ' + esc(subj) + ' goal. Switch the assessment at the top to group by the other.') +
             ' Never more than 9 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +

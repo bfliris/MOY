@@ -670,6 +670,11 @@
     }
     .tg-name-input:hover { border-color: #cbd5e1; }
     .tg-board .pace-stu-row { cursor: grab; }
+    .tg-handle { cursor: grab; color: #94a3b8; font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 4px; user-select: none; flex-shrink: 0; }
+    .tg-handle:hover { color: #475569; background: #f1f5f9; }
+    .tg-board .pace-col.tg-col-dragging { opacity: 0.4; }
+    .tg-board .pace-col.tg-drop-before { box-shadow: -5px 0 0 0 #6366f1; }
+    .tg-board .pace-col.tg-drop-after { box-shadow: 5px 0 0 0 #6366f1; }
     .tg-board .pace-stu-row.tg-dragging { opacity: 0.45; }
     .tg-board .pace-col.tg-drop { outline: 3px dashed #6366f1; outline-offset: -3px; background: #eef2ff; }
     .tg-moved { display: inline-block; font-size: 10px; font-weight: 700; color: #4f46e5; background: #eef2ff; border-radius: 999px; padding: 0 6px; margin-left: 4px; vertical-align: 1px; }
@@ -3467,31 +3472,126 @@
     commitTutoringMoves([], true, function() { all[scope] = before; });
   }
 
+  /* ---------- Group order (drag a group's handle), shared through the _TutoringGroups tab ---------- */
+  function getTutoringOrderKey(scope) { return 'ORDER | ' + scope; }
+
+  /** Puts groups in the saved order; groups missing from it keep their computed order after the saved ones. */
+  function applyTutoringOrder(groups, scope) {
+    const saved = String((DATA.tutoringGroupNames || {})[getTutoringOrderKey(scope)] || '').split(',').filter(Boolean);
+    if (!saved.length) return { groups: groups, custom: false };
+    const pos = {};
+    saved.forEach(function(id, i) { pos[id] = i; });
+    const out = groups.map(function(g, i) { return { g: g, k: pos.hasOwnProperty(g.id) ? pos[g.id] : 1000 + i }; })
+      .sort(function(a, b) { return a.k - b.k; }).map(function(x) { return x.g; });
+    return { groups: out, custom: out.some(function(g, i) { return g !== groups[i]; }) };
+  }
+
+  /** Default names carry a number ("Group 3: ..."); renumber them to match where the group now sits. */
+  function renumberTutoringGroups(groups) {
+    groups.forEach(function(g, i) {
+      ['title', 'shortTitle'].forEach(function(f) {
+        if (g[f]) g[f] = String(g[f]).replace(/^Group \d+/, 'Group ' + (i + 1));
+      });
+    });
+    return groups;
+  }
+
+  function saveTutoringOrder(ids) {
+    if (!TUTORING_LAST || TUTORING_SAVING) return;
+    const scope = TUTORING_LAST.scope, names = loadTutoringNames(), key = getTutoringOrderKey(scope);
+    const before = names[key];
+    if (ids && ids.length) names[key] = ids.join(','); else delete names[key];
+    render();
+    const updates = getTutoringColumnUpdates(true);
+    if (!hasScriptRunner()) { markColumnSaved(updates); render(); return; }
+    const tab = DATA.sheetName;
+    TUTORING_SAVING = true;
+    render();
+    google.script.run
+      .withSuccessHandler(function(res) {
+        TUTORING_SAVING = false;
+        if (DATA.sheetName !== tab) return;
+        DATA.tutoringGroupNames = (res && res.names) || {};
+        markColumnSaved(updates);
+        showToast(ids && ids.length ? 'Group order saved to the spreadsheet' : 'Group order reset');
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .withFailureHandler(function(err) {
+        TUTORING_SAVING = false;
+        if (before) names[key] = before; else delete names[key];
+        showToast('Could not save the group order: ' + (err && err.message ? err.message : err));
+        if (STATE.view === 'TUTORING_GROUPS') render();
+      })
+      .saveTutoringGroupOrder(tab, scope, ids || [], updates);
+  }
+
+  function moveTutoringGroup(fromId, toId, after) {
+    if (!TUTORING_LAST || fromId === toId) return;
+    const ids = TUTORING_LAST.groups.map(function(g) { return g.id; });
+    const from = ids.indexOf(fromId);
+    if (from === -1 || ids.indexOf(toId) === -1) return;
+    ids.splice(from, 1);
+    ids.splice(ids.indexOf(toId) + (after ? 1 : 0), 0, fromId);
+    if (ids.join(',') === TUTORING_LAST.groups.map(function(g) { return g.id; }).join(',')) return;
+    saveTutoringOrder(ids);
+  }
+
+  let TG_DRAG_GROUP = null;
+  function tgGroupDragStart(ev, groupId) {
+    ev.stopPropagation();
+    TG_DRAG_GROUP = groupId;
+    TG_DRAG_KEY = null;
+    try { ev.dataTransfer.setData('text/plain', 'group:' + groupId); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+    const col = ev.currentTarget.closest('.pace-col');
+    if (col) { col.classList.add('tg-col-dragging'); try { ev.dataTransfer.setDragImage(col, 20, 20); } catch (e) {} }
+  }
+  function tgDropSide(ev) {
+    const r = ev.currentTarget.getBoundingClientRect();
+    const sameRow = ev.currentTarget.parentElement && getComputedStyle(ev.currentTarget.parentElement).gridTemplateColumns.split(' ').length > 1;
+    return sameRow ? ev.clientX > r.left + r.width / 2 : ev.clientY > r.top + r.height / 2;
+  }
+  function tgClearDropMarks() {
+    document.querySelectorAll('.tg-drop, .tg-drop-before, .tg-drop-after, .tg-col-dragging').forEach(function(el) {
+      el.classList.remove('tg-drop', 'tg-drop-before', 'tg-drop-after', 'tg-col-dragging');
+    });
+  }
+
   let TG_DRAG_KEY = null;
   function tgDragStart(ev, key) {
+    TG_DRAG_GROUP = null;
     TG_DRAG_KEY = key;
     try { ev.dataTransfer.setData('text/plain', key); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
     ev.currentTarget.classList.add('tg-dragging');
   }
   function tgDragEnd(ev) {
     ev.currentTarget.classList.remove('tg-dragging');
-    document.querySelectorAll('.tg-drop').forEach(function(el) { el.classList.remove('tg-drop'); });
+    tgClearDropMarks();
+    TG_DRAG_KEY = null;
+    TG_DRAG_GROUP = null;
   }
   function tgDragOver(ev) {
-    if (!TG_DRAG_KEY) return;
+    if (!TG_DRAG_KEY && !TG_DRAG_GROUP) return;
     ev.preventDefault();
     try { ev.dataTransfer.dropEffect = 'move'; } catch (e) {}
-    ev.currentTarget.classList.add('tg-drop');
+    const el = ev.currentTarget;
+    if (TG_DRAG_GROUP) {
+      const after = tgDropSide(ev);
+      el.classList.toggle('tg-drop-after', after);
+      el.classList.toggle('tg-drop-before', !after);
+    } else el.classList.add('tg-drop');
   }
   function tgDragLeave(ev) {
-    if (!ev.currentTarget.contains(ev.relatedTarget)) ev.currentTarget.classList.remove('tg-drop');
+    if (!ev.currentTarget.contains(ev.relatedTarget)) ev.currentTarget.classList.remove('tg-drop', 'tg-drop-before', 'tg-drop-after');
   }
   function tgDrop(ev, groupId) {
     ev.preventDefault();
-    ev.currentTarget.classList.remove('tg-drop');
-    const key = TG_DRAG_KEY;
+    const after = TG_DRAG_GROUP ? tgDropSide(ev) : false;
+    tgClearDropMarks();
+    const key = TG_DRAG_KEY, grp = TG_DRAG_GROUP;
     TG_DRAG_KEY = null;
-    moveTutoringStudent(key, groupId);
+    TG_DRAG_GROUP = null;
+    if (grp) moveTutoringGroup(grp, groupId, after);
+    else moveTutoringStudent(key, groupId);
   }
 
   function applyTutoringNames(groups) {
@@ -3595,7 +3695,8 @@
     const showPhonics = hasPhonicsData();
     const scope = getTutoringScope();
     const placed = applyTutoringMoves(buildTutoringGroups(tutStudents, STATE.tutoringMaxGroups), scope);
-    const groups = applyTutoringNames(placed.groups);
+    const ordered = applyTutoringOrder(placed.groups, scope);
+    const groups = applyTutoringNames(renumberTutoringGroups(ordered.groups));
     TUTORING_LAST = { scope: scope, computed: placed.computed, groups: groups };
     const moveCount = groups.reduce(function(t, g) { return t + g.members.filter(function(s) { return s._tgMoved; }).length; }, 0);
     const pendingCol = getTutoringColumnUpdates(true);
@@ -3604,9 +3705,10 @@
         : (pendingCol.length
           ? '&#9888; The spreadsheet\'s <strong>Tutoring Group</strong> column differs from these groups for ' + pendingCol.length + ' student' + (pendingCol.length === 1 ? '' : 's') + '.'
           : '&#10003; The spreadsheet\'s <strong>Tutoring Group</strong> column matches these groups.')) +
-        ' Drag a student onto another group to move them; moves and names are saved for everyone.' +
+        ' Drag a student onto another group to move them, or drag a group by its &#10303; handle to reorder groups; moves, order and names are saved for everyone.' +
         (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>' +
       '<span style="display:flex;gap:6px;">' +
+        (ordered.custom ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="saveTutoringOrder([])">Reset group order</button>' : '') +
         (moveCount ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="undoTutoringMoves()">Undo all moves</button>' : '') +
         (pendingCol.length ? '<button class="btn btn-primary" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="syncTutoringColumn(false)">Save groups to spreadsheet</button>' : '') +
       '</span></div>';
@@ -3644,7 +3746,9 @@
       return '<div class="pace-col" style="border-top:4px solid ' + def.color + ';"' +
           ' ondragover="tgDragOver(event)" ondragleave="tgDragLeave(event)" ondrop="tgDrop(event, ' + jsArg(def.id) + ')">' +
         '<div class="pace-head">' +
-          '<div>' +
+          '<span class="tg-handle no-print" draggable="true" title="Drag to reorder this group" aria-label="Drag to reorder group"' +
+            ' ondragstart="tgGroupDragStart(event, ' + jsArg(def.id) + ')" ondragend="tgDragEnd(event)">&#10303;</span>' +
+          '<div style="flex:1;min-width:0;">' +
             '<input class="tg-name-input no-print" style="color:' + def.color + ';" value="' + esc(def.title) + '" placeholder="' + esc(def.defaultTitle) + '"' +
               ' title="Click to rename this group. Clear the name to restore the default." aria-label="Tutoring group name"' +
               ' onkeydown="if(event.key===\'Enter\')this.blur();if(event.key===\'Escape\'){this.value=' + jsArg(def.title) + ';this.blur();}"' +

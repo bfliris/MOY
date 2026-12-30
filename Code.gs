@@ -876,3 +876,41 @@ function writeTutoringGroupColumn_(ss, dataTab, userInfo, updates) {
   if (changed) range.setValues(cur);
   return changed;
 }
+
+/**
+ * Saves the order of tutoring groups for one grouping scope (blank list = default order), stored on the
+ * _TutoringGroups tab under the key "ORDER | <scope>", then writes the Tutoring Group column.
+ * Returns { names, written }.
+ */
+function saveTutoringGroupOrder(dataTab, scope, groupIds, columnUpdates) {
+  const ss = getTargetSpreadsheet_();
+  const userInfo = resolveUserRole_(ss);
+  if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
+  dataTab = String(dataTab || '').trim();
+  scope = String(scope || '').trim().slice(0, 300);
+  if (!dataTab || !scope || !ss.getSheetByName(dataTab)) throw new Error('Unknown data tab.');
+  const key = 'ORDER | ' + scope;
+  const value = (groupIds || []).map(function(id) { return String(id).replace(/[^A-Za-z0-9_]/g, '').slice(0, 40); })
+    .filter(Boolean).slice(0, 30).join(',');
+
+  return withDocLock_(function() {
+    const sh = getOrCreateHiddenTab_(ss, TUTORING_NAMES_TAB, ['Data Tab', 'Group Key', 'Name', 'Updated By', 'Updated At']);
+    const last = sh.getLastRow();
+    let row = -1;
+    if (last >= 2) {
+      const vals = sh.getRange(2, 1, last - 1, 2).getDisplayValues();
+      for (let i = 0; i < vals.length; i++) {
+        if (vals[i][0] === dataTab && vals[i][1] === key) { row = i + 2; break; }
+      }
+    }
+    if (!value) {
+      if (row !== -1) sh.deleteRow(row);
+    } else {
+      const rec = [dataTab, key, value, userInfo.email || '', new Date()];
+      if (row === -1) sh.appendRow(rec);
+      else sh.getRange(row, 1, 1, 5).setValues([rec]);
+    }
+    const written = writeTutoringGroupColumn_(ss, dataTab, userInfo, columnUpdates || []);
+    return { names: readTutoringGroupNames_(ss, dataTab), written: written };
+  });
+}

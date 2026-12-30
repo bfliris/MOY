@@ -16,6 +16,8 @@ const TUTORING_NAMES_TAB = '_TutoringGroups';
 const TUTORING_MOVES_TAB = '_TutoringMoves';
 // Column on each data tab that shows every tutoring student's current group, kept in step with the web app
 const TUTORING_GROUP_HEADER = 'Tutoring Group';
+// Column on each data tab with the teacher of each tutoring student's group
+const TUTORING_TEACHER_HEADER = 'Tutoring Teacher';
 
 // Default thresholds (automatically overridden if you add an optional 'Config' tab with name | value columns)
 const DEFAULT_SETTINGS = {
@@ -268,6 +270,7 @@ function getLiveDashboardData(requestedTabName) {
       tutoring: tutoring,
       tutoringRaw: tutoringRaw || '#N/A',
       tutoringGroup: getStr(r, TUTORING_GROUP_HEADER.toLowerCase()),
+      tutoringTeacher: getStr(r, TUTORING_TEACHER_HEADER.toLowerCase()),
       // CORE Phonics Survey as typed: section letter (or PASS) and score. Interpreted by parsePhonics() in Index.html
       phonics: { section: getStr(r, 'cp moy s'), score: getStr(r, 'cp moy #') },
       history: readHistory_(historyCols, r, getStr, getNum),
@@ -853,27 +856,34 @@ function writeTutoringGroupColumn_(ss, dataTab, userInfo, updates) {
   if (!updates.length) return 0;
   const sheet = ss.getSheetByName(dataTab);
   if (!sheet) throw new Error('Unknown data tab.');
-  const lastCol = sheet.getLastColumn();
-  const head = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function(h) { return String(h || '').trim().replace(/\s+/g, ' ').toLowerCase(); });
-  let col = head.indexOf(TUTORING_GROUP_HEADER.toLowerCase()) + 1;
-  if (!col) {
-    col = lastCol + 1;
-    sheet.getRange(1, col).setValue(TUTORING_GROUP_HEADER).setFontWeight('bold');
-  }
   const keyRows = getAccessibleStudentKeys_(sheet, userInfo);
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 0;
-  const range = sheet.getRange(2, col, lastRow - 1, 1);
-  const cur = range.getValues();
+  // Each field is written only when the update carries it (older pages send just the group)
+  const fields = [{ key: 'group', header: TUTORING_GROUP_HEADER }, { key: 'teacher', header: TUTORING_TEACHER_HEADER }]
+    .filter(function(f) { return updates.some(function(u) { return u[f.key] !== undefined && u[f.key] !== null; }); });
   let changed = 0;
-  updates.forEach(function(u) {
-    const row = keyRows[String(u.studentKey || '')];
-    if (!row) return;
-    let v = String(u.group || '').trim().slice(0, 120);
-    if (/^[=+\-@]/.test(v)) v = "'" + v;
-    if (String(cur[row - 2][0]) !== v) { cur[row - 2][0] = v; changed++; }
+  fields.forEach(function(f) {
+    const lastCol = sheet.getLastColumn();
+    const head = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(function(h) { return String(h || '').trim().replace(/\s+/g, ' ').toLowerCase(); });
+    let col = head.indexOf(f.header.toLowerCase()) + 1;
+    if (!col) {
+      col = lastCol + 1;
+      sheet.getRange(1, col).setValue(f.header).setFontWeight('bold');
+    }
+    const range = sheet.getRange(2, col, lastRow - 1, 1);
+    const cur = range.getValues();
+    let n = 0;
+    updates.forEach(function(u) {
+      const row = keyRows[String(u.studentKey || '')];
+      if (!row || u[f.key] === undefined || u[f.key] === null) return;
+      let v = String(u[f.key]).trim().slice(0, 120);
+      if (/^[=+\-@]/.test(v)) v = "'" + v;
+      if (String(cur[row - 2][0]) !== v) { cur[row - 2][0] = v; n++; }
+    });
+    if (n) range.setValues(cur);
+    changed += n;
   });
-  if (changed) range.setValues(cur);
   return changed;
 }
 
@@ -950,7 +960,9 @@ function createTutoringAttendanceSheet(title, groups, dates) {
   const used = {};
   groups.forEach(function(g, gi) {
     // Tab names: max 100 characters, no : \ / ? * [ ], unique
-    let tab = String(g.name || ('Group ' + (gi + 1))).replace(/\s*:\s*/g, ' - ').replace(/[:\\\/?*\[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90) || ('Group ' + (gi + 1));
+    // Teacher first so each teacher finds their tab; the group name is shortened if the tab name is too long
+    const teacher = String(g.teacher || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    let tab = String((teacher ? teacher + ' - ' : '') + (g.name || ('Group ' + (gi + 1)))).replace(/\s*:\s*/g, ' - ').replace(/[:\\\/?*\[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90) || ('Group ' + (gi + 1));
     let n = 2, base = tab;
     while (used[tab.toLowerCase()]) tab = base + ' (' + (n++) + ')';
     used[tab.toLowerCase()] = true;

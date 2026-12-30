@@ -689,6 +689,10 @@
       border: 1px dashed transparent; border-radius: 6px; padding: 2px 4px; margin-left: -5px; text-overflow: ellipsis;
     }
     .tg-name-input:hover { border-color: #cbd5e1; }
+    .tg-teacher { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; color: #334155; margin-top: 3px; }
+    .tg-teacher-input { flex: 1; min-width: 0; font: inherit; font-weight: 600; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 2px 6px; background: #fff; color: #0f172a; }
+    .tg-teacher-input:focus { border-color: #6366f1; outline: none; }
+    .tg-teacher-input::placeholder { color: #94a3b8; font-weight: 500; }
     .tg-board .pace-stu-row { cursor: grab; }
     .tg-handle { cursor: grab; color: #94a3b8; font-size: 16px; line-height: 1; padding: 2px 4px; border-radius: 4px; user-select: none; flex-shrink: 0; }
     .tg-handle:hover { color: #475569; background: #f1f5f9; }
@@ -3364,12 +3368,13 @@
       .withSuccessHandler(function(saved) {
         if (DATA.sheetName !== tab) return;
         DATA.tutoringGroupNames = saved || {};
-        showToast(v ? 'Group name saved' : 'Group name reset');
+        const isTeacher = key.indexOf('TEACHER | ') === 0;
+        showToast(isTeacher ? (v ? 'Teacher saved' : 'Teacher removed') : (v ? 'Group name saved' : 'Group name reset'));
         if (STATE.view === 'TUTORING_GROUPS') { render(); syncTutoringColumn(true); }
       })
       .withFailureHandler(function(err) {
         if (before) names[key] = before; else delete names[key];
-        showToast('Could not save the group name: ' + (err && err.message ? err.message : err));
+        showToast('Could not save: ' + (err && err.message ? err.message : err));
         if (STATE.view === 'TUTORING_GROUPS') render();
       })
       .saveTutoringGroupName(tab, key, v);
@@ -3407,21 +3412,26 @@
   /** What the "Tutoring Group" column should say for every student in the current filter. */
   function getTutoringColumnUpdates(onlyChanged) {
     if (!TUTORING_LAST) return [];
-    const want = {};
-    TUTORING_LAST.groups.forEach(function(g) { g.members.forEach(function(s) { want[s.student_key] = g.title; }); });
+    const want = {}, teach = {};
+    TUTORING_LAST.groups.forEach(function(g) { g.members.forEach(function(s) { want[s.student_key] = g.title; teach[s.student_key] = g.teacher || ''; }); });
     return FILTERED.map(function(s) {
-      return { sheetRow: s.sheetRow, studentKey: s.student_key, group: want[s.student_key] || '' };
+      return { sheetRow: s.sheetRow, studentKey: s.student_key, group: want[s.student_key] || '', teacher: teach[s.student_key] || '' };
     }).filter(function(u) {
       if (!onlyChanged) return true;
       const s = FILTERED.find(function(x) { return x.student_key === u.studentKey; });
-      return String(s.tutoringGroup || '') !== u.group;
+      return String(s.tutoringGroup || '') !== u.group || String(s.tutoringTeacher || '') !== u.teacher;
     });
   }
 
   function markColumnSaved(updates) {
     const byKey = {};
-    updates.forEach(function(u) { byKey[u.studentKey] = u.group; });
-    DATA.students.forEach(function(s) { if (byKey.hasOwnProperty(s.student_key)) s.tutoringGroup = byKey[s.student_key]; });
+    updates.forEach(function(u) { byKey[u.studentKey] = u; });
+    DATA.students.forEach(function(s) {
+      const u = byKey[s.student_key];
+      if (!u) return;
+      s.tutoringGroup = u.group;
+      if (u.teacher !== undefined) s.tutoringTeacher = u.teacher;
+    });
   }
 
   function hasScriptRunner() {
@@ -3630,8 +3640,23 @@
       g.defaultTitle = g.title;
       const custom = names[g.nameKey];
       if (custom) { g.title = custom; g.shortTitle = custom; g.customName = true; }
+      // Teacher: saved for this group, else the most common "Tutoring Teacher" already on its students' rows
+      g.teacherKey = 'TEACHER | ' + g.nameKey;
+      g.teacher = names[g.teacherKey] || '';
+      g.teacherFromSheet = false;
+      if (!g.teacher) {
+        const counts = {};
+        g.members.forEach(function(s) { const t = String(s.tutoringTeacher || '').trim(); if (t) counts[t] = (counts[t] || 0) + 1; });
+        const best = Object.keys(counts).sort(function(a, b) { return counts[b] - counts[a] || a.localeCompare(b); })[0];
+        if (best) { g.teacher = best; g.teacherFromSheet = true; }
+      }
     });
     return groups;
+  }
+
+  /** "Group 1: E Short vowels — Ms. Kealoha" when the group has a teacher. */
+  function tutoringTitleWithTeacher(g) {
+    return g.title + (g.teacher ? ' \u2014 ' + g.teacher : '');
   }
 
   /**
@@ -3769,6 +3794,7 @@
     const groups = TUTORING_LAST.groups.filter(function(g) { return g.members.length; }).map(function(g) {
       return {
         name: g.title,
+        teacher: g.teacher || '',
         students: g.members.map(function(s) { return { name: s.name, id: /^ROW-/.test(s.student_key) ? '' : s.student_key }; })
       };
     });
@@ -3806,7 +3832,7 @@
     };
     return '<div class="tg-attn no-print">' +
       '<div style="font-weight:800;font-size:13.5px;margin-bottom:4px;">&#128197; Attendance Spreadsheet</div>' +
-      '<div style="color:var(--muted);margin-bottom:10px;">Creates a new Google Sheet with a tab for each group below (Name, Student ID, then a checkbox for every tutoring day). It uses the groups exactly as shown, including moves, order and names.</div>' +
+      '<div style="color:var(--muted);margin-bottom:10px;">Creates a new Google Sheet with a tab for each group below, named with its teacher (Name, Student ID, then a checkbox for every tutoring day). It uses the groups exactly as shown, including moves, order, names and teachers.</div>' +
       '<div class="tg-attn-row">' +
         '<div><label class="tg-lbl">First day</label><input type="date" class="select-pill" value="' + esc(cfg.start) + '" onchange="setAttendanceField(\'start\', this.value)"></div>' +
         '<div><label class="tg-lbl">Last day</label><input type="date" class="select-pill" value="' + esc(cfg.end) + '" onchange="setAttendanceField(\'end\', this.value)"></div>' +
@@ -3861,6 +3887,7 @@
     return '<div class="tg-print-sheet" data-gid="' + esc(def.id) + '">' +
       '<div class="tg-sheet-head" style="border-left-color:' + def.color + ';">' +
         '<div><div class="tg-sheet-title" style="color:' + def.color + ';">' + esc(def.title) + '</div>' +
+          '<div style="font-size:13px;font-weight:800;margin-top:2px;">Teacher: ' + (def.teacher ? esc(def.teacher) : '<span style="display:inline-block;min-width:180px;border-bottom:1px solid #94a3b8;">&nbsp;</span>') + '</div>' +
           (def.customName ? '<div class="tg-sheet-desc"><strong>' + esc(def.defaultTitle) + '</strong></div>' : '') +
           '<div class="tg-sheet-desc">' + esc(def.desc) + '</div></div>' +
         '<div class="tg-sheet-meta"><div><strong>Tutoring Group ' + (gIdx + 1) + ' of ' + gCount + '</strong></div>' +
@@ -3897,9 +3924,9 @@
     const syncBar = '<div class="tg-sync no-print ' + (pendingCol.length || TUTORING_SAVING ? 'off' : 'ok') + '">' +
       '<span>' + (TUTORING_SAVING ? '&#8987; Saving to the spreadsheet\u2026'
         : (pendingCol.length
-          ? '&#9888; The spreadsheet\'s <strong>Tutoring Group</strong> column differs from these groups for ' + pendingCol.length + ' student' + (pendingCol.length === 1 ? '' : 's') + '.'
-          : '&#10003; The spreadsheet\'s <strong>Tutoring Group</strong> column matches these groups.')) +
-        ' Drag a student onto another group to move them, or drag a group by its &#10303; handle to reorder groups; moves, order and names are saved for everyone.' +
+          ? '&#9888; The spreadsheet\'s <strong>Tutoring Group</strong> / <strong>Tutoring Teacher</strong> columns differ from these groups for ' + pendingCol.length + ' student' + (pendingCol.length === 1 ? '' : 's') + '.'
+          : '&#10003; The spreadsheet\'s <strong>Tutoring Group</strong> and <strong>Tutoring Teacher</strong> columns match these groups.')) +
+        ' Drag a student onto another group to move them, or drag a group by its &#10303; handle to reorder groups; moves, order, names and teachers are saved for everyone.' +
         (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>' +
       '<span style="display:flex;gap:6px;">' +
         (ordered.custom ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="saveTutoringOrder([])">Reset group order</button>' : '') +
@@ -3950,6 +3977,11 @@
               ' onchange="setTutoringGroupName(' + jsArg(def.nameKey) + ', this.value)">' +
             '<div class="print-show" style="font-weight:800;font-size:14px;color:' + def.color + ';">' + esc(def.title) + '</div>' +
             (def.customName ? '<div style="font-size:11px;color:var(--muted);margin-top:1px;">' + esc(def.defaultTitle) + '</div>' : '') +
+            '<label class="tg-teacher no-print" title="Saved to the Tutoring Teacher column for every student in this group">&#128100; Teacher: ' +
+              '<input class="tg-teacher-input" value="' + esc(def.teacher) + '" placeholder="Add tutoring teacher" aria-label="Tutoring teacher"' +
+              ' onkeydown="if(event.key===\'Enter\')this.blur();if(event.key===\'Escape\'){this.value=' + jsArg(def.teacher) + ';this.blur();}"' +
+              ' onchange="setTutoringGroupName(' + jsArg(def.teacherKey) + ', this.value)"></label>' +
+            (def.teacher ? '<div class="print-show" style="font-size:12px;font-weight:700;margin-top:2px;">Teacher: ' + esc(def.teacher) + '</div>' : '') +
             '<div style="font-size:11.5px;color:var(--muted);margin-top:2px;">' + esc(def.desc) + '</div>' +
           '</div>' +
           '<span style="display:flex;align-items:center;gap:2px;">' +

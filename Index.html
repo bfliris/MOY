@@ -3717,18 +3717,19 @@
       g.members.forEach(function(s) { groupLookup[s.sheetRow] = g; });
     });
 
-    function ixlLine(s) {
-      const m = toFinNum(s.assessments.IXL.moyScore), d = toFinNum(s.assessments.IXL.moyTargetDiff);
-      return '<div>IXL: <strong>' + (m !== null ? m : '\u2014') + '</strong>' + (d !== null ? ' (' + fmtSigned(d) + ')' : '') + '</div>';
+    /** MOY score and points vs. own grade's MOY goal, e.g. "384 (-5)". */
+    function scoreText(s, which) {
+      const m = toFinNum(s.assessments[which].moyScore), d = toFinNum(s.assessments[which].moyTargetDiff);
+      return '<strong>' + (m !== null ? m : '\u2014') + '</strong>' + (d !== null ? ' (' + fmtSigned(d) + ')' : '');
+    }
+    function phonicsText(s) {
+      const t = placePhonics(s).text;
+      return '<strong>' + esc(t && t !== '\u2014' ? t : '\u2014') + '</strong>';
     }
 
     const colsHtml = groups.map(function(def) {
       const members = def.members || [];
       const rows = members.map(function(s, idx) {
-        const a = s.assessments[subj];
-        const score = toFinNum(a.moyScore);
-        const diff = toFinNum(a.moyTargetDiff);
-
         return '<div class="pace-stu-row" draggable="true" title="Drag to another group to move. Click for details."' +
             ' ondragstart="tgDragStart(event, ' + jsArg(s.student_key) + ')" ondragend="tgDragEnd(event)" onclick="openDrawer(' + s.sheetRow + ')">' +
           '<div style="min-width:0;">' +
@@ -3736,9 +3737,9 @@
             '<div style="font-size:11.5px;color:var(--muted);">Gr ' + esc(s.grade) + ' \u2022 HR ' + esc(s.homeroom) + '</div>' +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
-            (showPhonics ? '<div>Phonics: <strong>' + esc(placePhonics(s).text) + '</strong></div>' : '') +
-            (mode === 'PHONICS' && subj !== 'IXL' && placePhonics(s).band === PHONICS_PASS_BAND ? ixlLine(s) : '') +
-            '<div>' + esc(subj) + ': <strong>' + (score !== null ? score : '—') + '</strong>' + (diff !== null ? ' (' + fmtSigned(diff) + ')' : '') + '</div>' +
+            '<div>Phonics: ' + phonicsText(s) + '</div>' +
+            '<div>DIBELS: ' + scoreText(s, 'DIBELS') + '</div>' +
+            '<div>IXL: ' + scoreText(s, 'IXL') + '</div>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -3770,15 +3771,15 @@
 
     const tableRows = sortedAllTutoring.map(function(s, idx) {
       const a = s.assessments[subj];
-      const score = toFinNum(a.moyScore);
       const gDef = groupLookup[s.sheetRow] || { title: 'Pending', pillCls: 't-miss' };
       return '<tr style="cursor:pointer;" onclick="openDrawer(' + s.sheetRow + ')">' +
         '<td><strong>' + (idx + 1) + '</strong></td>' +
         '<td><strong>' + esc(s.name) + '</strong><div style="font-size:11px;color:var(--muted);">ID: ' + esc(s.student_key) + '</div></td>' +
         '<td>Gr ' + esc(s.grade) + ' \u2022 ' + esc(s.homeroom) + '</td>' +
         '<td><span class="tier-pill ' + gDef.pillCls + '">' + esc(gDef.shortTitle || gDef.title) + '</span></td>' +
-        (showPhonics ? '<td><strong>' + esc(placePhonics(s).text) + '</strong></td>' : '') +
-        '<td>' + tierPill(a.moyLevel) + ' <strong>' + (score !== null ? score : '—') + '</strong></td>' +
+        '<td>' + phonicsText(s) + '</td>' +
+        '<td>' + tierPill(s.assessments.DIBELS.moyLevel) + ' ' + scoreText(s, 'DIBELS') + '</td>' +
+        '<td>' + tierPill(s.assessments.IXL.moyLevel) + ' ' + scoreText(s, 'IXL') + '</td>' +
         '<td>' + pacePill(a, subj) + '</td>' +
         '<td>' + fmtProjection(a) + '</td>' +
       '</tr>';
@@ -3818,8 +3819,8 @@
     '<div class="card">' +
       '<div class="card-header"><h3 class="card-title">Tutoring Roster by Need \u2014 ' + esc(subj) + ' (' + sortedAllTutoring.length + ')</h3></div>' +
       '<div style="overflow-x:auto;"><table class="clean-table"><thead><tr>' +
-        '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th>' + (showPhonics ? '<th>MOY Phonics</th>' : '') + '<th>MOY ' + esc(subj) + '</th><th>Growth Group</th><th>Projected EOY</th>' +
-      '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
+        '<th>#</th><th>Student</th><th>Gr / HR</th><th>Tutoring Group</th><th>MOY Phonics</th><th>MOY DIBELS</th><th>MOY IXL</th><th>' + esc(subj) + ' Growth Group</th><th>' + esc(subj) + ' Projected EOY</th>' +
+      '</tr></thead><tbody>' + (tableRows || '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">No students marked Yes in Tutoring for this filter.</td></tr>') + '</tbody></table></div>' +
     '</div>';
   }
 

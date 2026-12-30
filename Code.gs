@@ -973,6 +973,8 @@ function createTutoringAttendanceSheet(title, groups, dates) {
     const rows = students.map(function(st) {
       return [safeText(st.name), safeText(st.id)].concat(dates.map(function() { return false; }));
     });
+    // Plain text first: otherwise Sheets reads "Fri 1/15" as a date in the current year and shows the wrong weekday
+    sh.getRange(1, 1, 1, header.length).setNumberFormat('@');
     sh.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight('bold').setBackground('#e2e8f0').setWrap(true);
     sh.getRange(2, 1, rows.length, 2).setNumberFormat('@'); // keep IDs such as 00123 as typed
     sh.getRange(2, 1, rows.length, header.length).setValues(rows);

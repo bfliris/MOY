@@ -1225,7 +1225,7 @@
     parentSubjectMode: 'CURRENT', // 'CURRENT' | 'BOTH' (BOTH = one separate page per assessment, never mixed)
     // Tutoring Groups settings
     tutoringSortMode: 'PHONICS', // 'PHONICS' (falls back to GOAL_GAP when the tab has no phonics data) | 'GOAL_GAP' (active assessment only)
-    tutoringMaxGroups: 7,          // Up to 7 need-based tutoring groups (1..7)
+    tutoringMaxGroups: 9,          // Up to 9 tutoring groups (1..9)
     // Teacher Homeroom Packet Printing settings
     printGrade: '',
     printPreviewHr: '',
@@ -3000,10 +3000,12 @@
   }
 
   const TUTORING_PALETTE = [
-    { color: '#b91c1c', pillCls: 't-inten' },
+    { color: '#991b1b', pillCls: 't-inten' },
     { color: '#dc2626', pillCls: 't-inten' },
+    { color: '#c2410c', pillCls: 't-strat' },
     { color: '#b45309', pillCls: 't-strat' },
-    { color: '#d97706', pillCls: 't-strat' },
+    { color: '#a16207', pillCls: 't-strat' },
+    { color: '#6d28d9', pillCls: 't-near' },
     { color: '#4f46e5', pillCls: 't-near' },
     { color: '#0284c7', pillCls: 't-above' },
     { color: '#15803d', pillCls: 't-core' }
@@ -3169,15 +3171,16 @@
    *  - More skills than groups: merges neighboring skills, closest skills first, then smallest groups.
    *  - Fewer skills than groups: splits groups of more than 8, lower scores first.
    *  - Students without a usable score join the group that placePhonics() estimates, listed last.
-   *  - Students who passed stay separate from phonics groups and are ordered by need on the active assessment.
+   *  - Students who passed stay separate from phonics groups and are grouped by IXL (math) score instead:
+   *    furthest below their own grade's MOY IXL goal first. Passed students without an IXL score go last.
    */
   function buildPhonicsGroups(tutStudents, maxGroups) {
     const SPLIT_ABOVE = 8;
-    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
+    const k = Math.max(1, Math.min(9, Number(maxGroups) || 9));
     const byBand = {}, unplaced = [];
     tutStudents.forEach(function(s) {
       const p = placePhonics(s);
-      const item = { s: s, p: p, gap: getTutoringGap(s) };
+      const item = { s: s, p: p, gap: p.band === PHONICS_PASS_BAND ? goalGapYears(s.assessments.IXL) : getTutoringGap(s) };
       if (p.band === null) unplaced.push(item);
       else (byBand[p.band] = byBand[p.band] || []).push(item);
     });
@@ -3231,15 +3234,21 @@
       const ids = bands.map(function(b) { return b.id; }).concat(hasPass ? ['Passed'] : []).join(' + ');
       const partTxt = x.parts > 1 ? ' (' + (x.part + 1) + ' of ' + x.parts + ')' : '';
       let desc;
-      if (!bands.length) desc = 'No phonics gap found. Ordered by distance from own grade\'s ' + STATE.subject + ' goal';
+      if (!bands.length) {
+        const diffs = x.items.map(function(it) { return toFinNum(it.s.assessments.IXL.moyTargetDiff); }).filter(function(v) { return v !== null; });
+        const lo = diffs.length ? Math.min.apply(null, diffs) : null, hi = diffs.length ? Math.max.apply(null, diffs) : null;
+        desc = 'Passed the phonics survey, so grouped by IXL math score' +
+          (lo !== null ? ': ' + (lo === hi ? fmtSigned(lo) : fmtSigned(lo) + ' to ' + fmtSigned(hi)) + ' pts vs. own grade\'s MOY goal' : '') +
+          (x.parts > 1 ? '. Lower math scores are in earlier groups' : '');
+      }
       else if (bands.length > 1 || hasPass) desc = 'Neighboring skills combined: ' + bands.map(function(b) { return b.id + ' ' + b.label; }).concat(hasPass ? ['passed survey'] : []).join('; ');
       else desc = 'Passing score: ' + (x.lo === 0 ? 'all 83 items' : (x.lo === 8 ? '21 of 24' : '13 of 15')) + (x.parts > 1 ? '. Lower scores are in earlier groups' : '');
       const estCount = x.items.filter(function(it) { return it.p.estimated; }).length;
       if (estCount) desc += '. Includes ' + estCount + ' estimated, survey to confirm';
       return {
         id: 'PHONICS_' + (g + 1),
-        title: 'Group ' + (g + 1) + ': ' + (!bands.length ? 'Passed phonics' : ids + (bands.length === 1 && !hasPass ? ' ' + bands[0].label : '')) + partTxt,
-        shortTitle: 'Group ' + (g + 1) + ': ' + ids,
+        title: 'Group ' + (g + 1) + ': ' + (!bands.length ? 'Passed phonics \u2014 Math (IXL)' : ids + (bands.length === 1 && !hasPass ? ' ' + bands[0].label : '')) + partTxt,
+        shortTitle: 'Group ' + (g + 1) + ': ' + (!bands.length ? 'Math' : ids),
         desc: desc,
         color: pal.color,
         pillCls: pal.pillCls,
@@ -3265,7 +3274,7 @@
    */
   function buildTutoringGroups(tutStudents, maxGroups) {
     const build = getTutoringMode() === 'PHONICS' ? buildPhonicsGroups : buildGoalGapGroups;
-    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
+    const k = Math.max(1, Math.min(9, Number(maxGroups) || 9));
     const groups = build(tutStudents, k);
     if (groups.length <= k) return groups;
     if (k > 1) return build(tutStudents, k - 1);
@@ -3277,7 +3286,7 @@
   }
 
   function buildGoalGapGroups(tutStudents, maxGroups) {
-    const k = Math.max(1, Math.min(7, Number(maxGroups) || 7));
+    const k = Math.max(1, Math.min(9, Number(maxGroups) || 9));
     const scored = [];
     const pending = [];
 
@@ -3351,6 +3360,11 @@
       g.members.forEach(function(s) { groupLookup[s.sheetRow] = g; });
     });
 
+    function ixlLine(s) {
+      const m = toFinNum(s.assessments.IXL.moyScore), d = toFinNum(s.assessments.IXL.moyTargetDiff);
+      return '<div>IXL: <strong>' + (m !== null ? m : '\u2014') + '</strong>' + (d !== null ? ' (' + fmtSigned(d) + ')' : '') + '</div>';
+    }
+
     const colsHtml = groups.map(function(def) {
       const members = def.members || [];
       const rows = members.map(function(s, idx) {
@@ -3365,6 +3379,7 @@
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;font-size:11.5px;">' +
             (showPhonics ? '<div>Phonics: <strong>' + esc(placePhonics(s).text) + '</strong></div>' : '') +
+            (mode === 'PHONICS' && subj !== 'IXL' && placePhonics(s).band === PHONICS_PASS_BAND ? ixlLine(s) : '') +
             '<div>' + esc(subj) + ': <strong>' + (score !== null ? score : '—') + '</strong>' + (diff !== null ? ' (' + fmtSigned(diff) + ')' : '') + '</div>' +
           '</div>' +
         '</div>';
@@ -3403,7 +3418,7 @@
       '</tr>';
     }).join('');
 
-    const groupCountOpts = [1, 2, 3, 4, 5, 6, 7].map(function(n) {
+    const groupCountOpts = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(function(n) {
       return '<option value="' + n + '"' + (Number(STATE.tutoringMaxGroups) === n ? ' selected' : '') + '>' + n + ' Group' + (n === 1 ? '' : 's') + '</option>';
     }).join('');
 
@@ -3412,9 +3427,9 @@
         '<div>' +
           '<h2 class="card-title">Tutoring Groups \u2014 ' + (mode === 'PHONICS' ? 'Phonics' : esc(subj)) + ' (' + tutStudents.length + ' enrolled \u2022 ' + groups.length + ' group' + (groups.length === 1 ? '' : 's') + ')</h2>' +
           '<p class="card-subtitle">Filtered to <code>Tutoring = Yes</code> (excluding <code>#N/A</code>). ' + (mode === 'PHONICS'
-            ? 'Grouped by the CORE Phonics Survey skill each student needs next. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. <strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.'
-            : 'Split into up to 7 groups by how far each student is from their own grade\'s MOY ' + esc(subj) + ' goal. Switch the assessment at the top to group by the other.') +
-            ' Never more than 7 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
+            ? 'Grouped by the CORE Phonics Survey skill each student needs next; students who passed the survey are grouped by IXL math score. Neighboring skills are combined when there are more skills than groups; groups over 8 are split when there is room. <strong>Est.</strong> = no usable survey score, so matched to surveyed students with the same grade and closest DIBELS scores.'
+            : 'Split into up to 9 groups by how far each student is from their own grade\'s MOY ' + esc(subj) + ' goal. Switch the assessment at the top to group by the other.') +
+            ' Never more than 9 groups in total, including students without a usable score. Groups can mix grades; use the Grade filter to group one grade at a time.</p>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;" class="no-print">' +
           '<select class="select-pill" aria-label="Number of Tutoring Groups" onchange="STATE.tutoringMaxGroups=Number(this.value);render();">' + groupCountOpts + '</select>' +
@@ -4789,8 +4804,18 @@
 
     // Up to 30 single-line student rows (the largest class size) fit cleanly on the exact same Letter page below the graph!
     const FIRST_PAGE_MAX = 30;
-    const firstChunk = hrArr.slice(0, FIRST_PAGE_MAX);
-    const overflowChunk = hrArr.slice(FIRST_PAGE_MAX);
+    // Roster sorted by MOY achievement group (lowest level first), then MOY score, then name
+    const levels = getLevels(subj);
+    const rosterArr = hrArr.slice().sort(function(x, y) {
+      const lx = levels.indexOf(x.assessments[subj].moyLevel), ly = levels.indexOf(y.assessments[subj].moyLevel);
+      const rx = lx === -1 ? levels.length : lx, ry = ly === -1 ? levels.length : ly;
+      if (rx !== ry) return rx - ry;
+      const sx = toFinNum(x.assessments[subj].moyScore), sy = toFinNum(y.assessments[subj].moyScore);
+      if (sx !== sy) return sx === null ? 1 : (sy === null ? -1 : sx - sy);
+      return x.name.localeCompare(y.name);
+    });
+    const firstChunk = rosterArr.slice(0, FIRST_PAGE_MAX);
+    const overflowChunk = rosterArr.slice(FIRST_PAGE_MAX);
 
     let outHtml = '<section class="pdf-page">' +
       buildPacketPageHeaderHtml(
@@ -4806,7 +4831,7 @@
       svgHtml +
       '<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:3px;">' +
         '<span style="font-size:10.5px;font-weight:800;color:#0f172a;">Homeroom ' + esc(homeroom) + ' Complete Student Roster' + (overflowChunk.length ? ' (Part 1 of 2)' : ' (' + hrArr.length + ' students)') + '</span>' +
-        '<span style="font-size:9px;color:#64748b;">Initials match plotted points above \u2022 Proj. EOY = MOY score if current pace vs. expected growth holds (\u2713 = meets EOY goal)</span>' +
+        '<span style="font-size:9px;color:#64748b;">Sorted by MOY level \u2022 Initials match plotted points above \u2022 Proj. EOY = MOY score if current pace vs. expected growth holds (\u2713 = meets EOY goal)</span>' +
       '</div>' +
       buildRosterTableChunk(firstChunk) +
     '</section>';

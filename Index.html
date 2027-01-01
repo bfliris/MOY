@@ -1021,6 +1021,7 @@
       .app-shell { display: block !important; }
       body { background: #fff !important; font-size: 11px; }
       .content-area { padding: 0 !important; max-width: 100% !important; margin: 0 !important; }
+      #demoBanner { display: none !important; }
       .card { box-shadow: none !important; border-color: #cbd5e1 !important; break-inside: avoid; }
       .pace-roster { max-height: none !important; overflow: visible !important; }
       .pace-col { break-inside: avoid; page-break-inside: avoid; }
@@ -1227,6 +1228,10 @@
         <button class="btn" onclick="exportCsv()">&#8681; CSV</button>
       </div>
     </header>
+
+    <div id="demoBanner" style="display:none; margin:12px 24px 0; padding:10px 14px; border-radius:10px; background:#fef3c7; border:1px solid #f59e0b; color:#78350f; font-size:13px; font-weight:600;">
+      DEMO CLASS: 22 made-up Grade 3 students modeled on an average Keonepoko homeroom. They are not real students, and nothing you change here is saved to the spreadsheet.
+    </div>
 
     <main class="content-area" id="mainArea">
       <div class="card" style="text-align:center; padding:48px 20px;">
@@ -1472,6 +1477,7 @@
     }
 
     document.getElementById('sidebarMeta').textContent = DATA.sheetName + ' \u2022 As of ' + DATA.asOfDate;
+    document.getElementById('demoBanner').style.display = DATA.isDemo ? 'block' : 'none';
     document.getElementById('userBadge').textContent = DATA.user.email + ' (' + DATA.user.role.toUpperCase() + ')';
 
     const picker = document.getElementById('tabPicker');
@@ -3362,7 +3368,7 @@
     if (v === (before || '')) { render(); return; }
     if (v) names[key] = v; else delete names[key];
     render();
-    if (typeof google === 'undefined' || !google.script || !google.script.run) { syncTutoringColumn(true); return; } // preview: this session only
+    if (!canSaveToSheet()) { syncTutoringColumn(true); return; } // preview or demo class: this session only
     const tab = DATA.sheetName;
     google.script.run
       .withSuccessHandler(function(saved) {
@@ -3438,13 +3444,18 @@
     return typeof google !== 'undefined' && google.script && google.script.run;
   }
 
+  /** False in the browser preview and for the demo class: changes then stay on this screen only. */
+  function canSaveToSheet() {
+    return hasScriptRunner() && !(DATA && DATA.isDemo);
+  }
+
   let TUTORING_SAVING = false;
 
   /** Writes the current groups to the spreadsheet's Tutoring Group column (only cells that differ). */
   function syncTutoringColumn(silent) {
     const updates = getTutoringColumnUpdates(true);
     if (!updates.length) { if (!silent) showToast('The spreadsheet already matches these groups'); return; }
-    if (!hasScriptRunner()) { markColumnSaved(updates); if (STATE.view === 'TUTORING_GROUPS') render(); return; }
+    if (!canSaveToSheet()) { markColumnSaved(updates); if (STATE.view === 'TUTORING_GROUPS') render(); return; }
     const tab = DATA.sheetName;
     TUTORING_SAVING = true;
     google.script.run
@@ -3469,7 +3480,7 @@
     const scope = TUTORING_LAST ? TUTORING_LAST.scope : getTutoringScope();
     render();
     const updates = getTutoringColumnUpdates(true);
-    if (!hasScriptRunner()) { markColumnSaved(updates); render(); return; }
+    if (!canSaveToSheet()) { markColumnSaved(updates); render(); return; }
     const tab = DATA.sheetName;
     TUTORING_SAVING = true;
     render();
@@ -3542,7 +3553,7 @@
     if (ids && ids.length) names[key] = ids.join(','); else delete names[key];
     render();
     const updates = getTutoringColumnUpdates(true);
-    if (!hasScriptRunner()) { markColumnSaved(updates); render(); return; }
+    if (!canSaveToSheet()) { markColumnSaved(updates); render(); return; }
     const tab = DATA.sheetName;
     TUTORING_SAVING = true;
     render();
@@ -3920,14 +3931,18 @@
     const groups = applyTutoringNames(renumberTutoringGroups(ordered.groups));
     TUTORING_LAST = { scope: scope, computed: placed.computed, groups: groups };
     const moveCount = groups.reduce(function(t, g) { return t + g.members.filter(function(s) { return s._tgMoved; }).length; }, 0);
-    const pendingCol = getTutoringColumnUpdates(true);
+    const isDemo = Boolean(DATA.isDemo);
+    const pendingCol = isDemo ? [] : getTutoringColumnUpdates(true);
     const syncBar = '<div class="tg-sync no-print ' + (pendingCol.length || TUTORING_SAVING ? 'off' : 'ok') + '">' +
-      '<span>' + (TUTORING_SAVING ? '&#8987; Saving to the spreadsheet\u2026'
+      '<span>' + (isDemo
+        ? 'Demo class: drag a student onto another group, drag a group by its &#10303; handle, or rename groups and add teachers to try it out. Changes stay on this screen and are not saved.' +
+          (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>'
+        : (TUTORING_SAVING ? '&#8987; Saving to the spreadsheet\u2026'
         : (pendingCol.length
           ? '&#9888; The spreadsheet\'s <strong>Tutoring Group</strong> / <strong>Tutoring Teacher</strong> columns differ from these groups for ' + pendingCol.length + ' student' + (pendingCol.length === 1 ? '' : 's') + '.'
           : '&#10003; The spreadsheet\'s <strong>Tutoring Group</strong> and <strong>Tutoring Teacher</strong> columns match these groups.')) +
         ' Drag a student onto another group to move them, or drag a group by its &#10303; handle to reorder groups; moves, order, names and teachers are saved for everyone.' +
-        (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>' +
+        (moveCount ? ' <strong>' + moveCount + '</strong> moved by hand.' : '') + '</span>') +
       '<span style="display:flex;gap:6px;">' +
         (ordered.custom ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="saveTutoringOrder([])">Reset group order</button>' : '') +
         (moveCount ? '<button class="btn" style="height:28px;font-size:11.5px;"' + (TUTORING_SAVING ? ' disabled' : '') + ' onclick="undoTutoringMoves()">Undo all moves</button>' : '') +

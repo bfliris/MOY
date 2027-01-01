@@ -152,17 +152,24 @@ function getLiveDashboardData(requestedTabName) {
     }
   });
 
-  let sheet = null;
-  if (requestedTabName && ss.getSheetByName(requestedTabName)) {
-    sheet = ss.getSheetByName(requestedTabName);
-  } else if (dataTabs.length > 0) {
-    sheet = ss.getSheetByName(dataTabs[0]);
-  } else {
-    sheet = allSheets[0];
-  }
+  // The demo class is offered last, and opens first only when the spreadsheet has no data tab yet
+  const requestedSheet = requestedTabName && requestedTabName !== DEMO_TAB_NAME ? ss.getSheetByName(requestedTabName) : null;
+  const isDemo = requestedTabName === DEMO_TAB_NAME || (!requestedSheet && dataTabs.length === 0);
+  const tabChoices = dataTabs.concat([DEMO_TAB_NAME]);
 
-  const lastRow = sheet.getLastRow();
-  const lastCol = sheet.getLastColumn();
+  let sheet = null;
+  if (isDemo) {
+    sheet = null;
+  } else if (requestedSheet) {
+    sheet = requestedSheet;
+  } else {
+    sheet = ss.getSheetByName(dataTabs[0]);
+  }
+  const sheetName = isDemo ? DEMO_TAB_NAME : sheet.getName();
+
+  const demoGrid = isDemo ? buildDemoGrid_() : null;
+  const lastRow = isDemo ? demoGrid.length : sheet.getLastRow();
+  const lastCol = isDemo ? demoGrid[0].length : sheet.getLastColumn();
   const todayIso = Utilities.formatDate(new Date(), ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
 
   if (lastRow < 2) {
@@ -171,19 +178,26 @@ function getLiveDashboardData(requestedTabName) {
       user: userInfo,
       settings: settings,
       benchmarkGoals: { DIBELS: DIBELS_8TH_GOALS, IXL: IXL_GOALS },
-      sheetName: sheet.getName(),
-      availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
+      sheetName: sheetName,
+      availableTabs: tabChoices,
+      isDemo: isDemo,
       asOfDate: todayIso,
       hasGradesPopulated: false,
-      tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
-      tutoringMoves: readTutoringMoves_(ss, sheet.getName()),
+      tutoringGroupNames: readTutoringGroupNames_(ss, sheetName),
+      tutoringMoves: readTutoringMoves_(ss, sheetName),
       students: []
     };
   }
 
-  const range = sheet.getRange(1, 1, lastRow, lastCol);
-  const rawVals = range.getValues();
-  const dispVals = range.getDisplayValues();
+  let rawVals, dispVals;
+  if (isDemo) {
+    rawVals = demoGrid;
+    dispVals = demoGrid.map(function(row) { return row.map(function(v) { return v === null ? '' : String(v); }); });
+  } else {
+    const range = sheet.getRange(1, 1, lastRow, lastCol);
+    rawVals = range.getValues();
+    dispVals = range.getDisplayValues();
+  }
 
   const colMap = {};
   dispVals[0].forEach(function(h, i) {
@@ -250,8 +264,9 @@ function getLiveDashboardData(requestedTabName) {
       boyIxl, moyIxl, 'IXL', grade, IXL_GOALS[grade] || null, settings.IXL_NEAR_BENCHMARK_PTS
     );
 
-    // Anonymous school/grade counts cover every student, so they are tallied before the access check
-    const visible = canAccessStudent_(userInfo, grade, homeroom);
+    // Anonymous school/grade counts cover every student, so they are tallied before the access check.
+    // Everyone may see the made-up demo students.
+    const visible = isDemo || canAccessStudent_(userInfo, grade, homeroom);
     tallyComparison_(comparison, grade, { DIBELS: dibelsEval, IXL: ixlEval }, visible);
 
     if (!visible) continue;
@@ -295,13 +310,14 @@ function getLiveDashboardData(requestedTabName) {
     user: userInfo,
     settings: settings,
     benchmarkGoals: { DIBELS: DIBELS_8TH_GOALS, IXL: IXL_GOALS },
-    sheetName: sheet.getName(),
-    availableTabs: dataTabs.length ? dataTabs : [sheet.getName()],
+    sheetName: sheetName,
+    availableTabs: tabChoices,
+    isDemo: isDemo,
     asOfDate: todayIso,
     hasGradesPopulated: gradedStudentCount > 0,
     historyColumns: historyCols,
-    tutoringGroupNames: readTutoringGroupNames_(ss, sheet.getName()),
-    tutoringMoves: readTutoringMoves_(ss, sheet.getName()),
+    tutoringGroupNames: isDemo ? {} : readTutoringGroupNames_(ss, sheetName),
+    tutoringMoves: isDemo ? {} : readTutoringMoves_(ss, sheetName),
     students: students,
     comparison: finalizeComparison_(comparison, userInfo, settings.MIN_DEMOGRAPHIC_GROUP_SIZE)
   };
@@ -714,6 +730,7 @@ function readTutoringGroupNames_(ss, dataTab) {
  * Returns the tab's names after the change.
  */
 function saveTutoringGroupName(dataTab, groupKey, name) {
+  assertNotDemo_(dataTab);
   const ss = getTargetSpreadsheet_();
   const userInfo = resolveUserRole_(ss);
   if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
@@ -793,6 +810,7 @@ function readTutoringMoves_(ss, dataTab) {
  * Then writes the Tutoring Group column (see writeTutoringGroupColumn_). Returns { moves, written }.
  */
 function saveTutoringMoves(dataTab, scope, moves, clearScope, columnUpdates) {
+  assertNotDemo_(dataTab);
   const ss = getTargetSpreadsheet_();
   const userInfo = resolveUserRole_(ss);
   if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
@@ -826,6 +844,7 @@ function saveTutoringMoves(dataTab, scope, moves, clearScope, columnUpdates) {
 
 /** Writes the Tutoring Group column only. updates: [{ sheetRow, studentKey, group }]. Returns how many cells changed. */
 function saveTutoringGroupColumn(dataTab, updates) {
+  assertNotDemo_(dataTab);
   const ss = getTargetSpreadsheet_();
   const userInfo = resolveUserRole_(ss);
   if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
@@ -893,6 +912,7 @@ function writeTutoringGroupColumn_(ss, dataTab, userInfo, updates) {
  * Returns { names, written }.
  */
 function saveTutoringGroupOrder(dataTab, scope, groupIds, columnUpdates) {
+  assertNotDemo_(dataTab);
   const ss = getTargetSpreadsheet_();
   const userInfo = resolveUserRole_(ss);
   if (!userInfo.authorized) throw new Error(userInfo.reason || 'Not authorized.');
@@ -993,4 +1013,100 @@ function createTutoringAttendanceSheet(title, groups, dates) {
     try { out.addEditor(userInfo.email); } catch (e) { /* sharing not allowed; the link still works for the owner */ }
   }
   return { url: out.getUrl(), name: out.getName() };
+}
+
+/* ==========================================================================
+   DEMO CLASS (made-up Grade 3 homeroom, shown in the tab picker, never saved)
+   ========================================================================== */
+
+/**
+ * Name of the demo class in the tab picker. It is not a real tab: its rows are built here and run
+ * through the same scoring as a real data tab. Nothing about it is written to the spreadsheet.
+ */
+const DEMO_TAB_NAME = 'DEMO: Grade 3 Sample Class';
+
+/**
+ * What the demo class is modeled on: an average Grade 3 homeroom at Keonepoko Elementary (Pahoa, HI).
+ * Published school figures (U.S. News / HIDOE school profile, about 550 students PK-6):
+ *   - Native Hawaiian is the largest group, about 37% of students  -> 8 of 22
+ *   - about 73% economically disadvantaged                          -> 16 of 22
+ * Estimates (no published figure found; change the roster below to match your own data):
+ *   - class size 22 (about 75 students per grade across 3-4 homerooms)
+ *   - the rest of the race/ethnicity mix, 3 SPED (about 14%), 2 EL (about 9%), one 504 plan, no Kaiapuni
+ *   - MOY DIBELS: 9 of 21 tested at or above benchmark (43%); MOY IXL math: 6 of 22 on or above grade (27%)
+ *   - 12 students in tutoring (those below benchmark in DIBELS at MOY)
+ * The roster also shows every case the dashboard handles: faster, on-pace, lagging and backward growth,
+ * near-benchmark students, students who slipped a level, one student absent for MOY DIBELS and one
+ * newcomer with no prior-year history.
+ */
+const DEMO_HOMEROOM = '3-Demo';
+const DEMO_COHORT = '2036';
+const DEMO_PRIOR_YEAR = '25-26';
+
+/**
+ * One row per student. DIBELS/IXL: BOY and MOY scores (null = not tested). Phonics: CORE Phonics Survey
+ * section and score. History: last year's ELA and math levels at BOY/MOY/EOY
+ * (A = Above, T = At/On, B = Below, W = Well/Far below) and growth.
+ */
+const DEMO_ROSTER = [
+  // name,                    gender, race/ethnicity,      disadv, sped,  el,    504,   dibels BOY/MOY, ixl BOY/MOY, phonics,      ELA history, ELA growth,                 math history, math growth
+  ['Kaimana Kahananui',       'F', 'Native Hawaiian',      false, false, false, false, 372, 441,  355, 395, 'PASS', '',   'TAA', '2. Above Average',      'TTA',  95],
+  ['Leila Moreno',            'F', 'Hispanic',             true,  false, false, false, 368, 445,  330, 392, 'PASS', '',   'AAA', '3. Average',            'TAA', 110],
+  ['Bodhi Carlson',           'M', 'White',                false, false, false, false, 380, 432,  300, 352, 'PASS', '',   'AAA', '3. Average',            'TTT',  80],
+  ['Kawika Kamakau',          'M', 'Native Hawaiian',      true,  false, false, false, 345, 410,  270, 318, 'PASS', '',   'BTT', '2. Above Average',      'BTT',  90],
+  ['Isla Whitford',           'F', 'White',                true,  false, false, false, 336, 402,  262, 325, 'L',    '22', 'BBT', '3. Average',            'BBT',  85],
+  ['Mana Keliihoomalu',       'M', 'Native Hawaiian',      true,  false, false, false, 328, 398,  250, 312, 'L',    '20', 'WBB', '1. Well Above Average', 'BBB',  70],
+  ['Jasmine Dela Cruz',       'F', 'Filipino',             true,  false, false, false, 350, 396,  245, 290, 'PASS', '',   'TTT', '4. Below Average',      'BBT',  60],
+  ['Ezekiel Moss',            'M', 'White',                false, false, false, true,  340, 400,  280, 305, 'K',    '14', 'BTT', '3. Average',            'TTB',  40],
+  ['Pualani Kealamakia',      'F', 'Native Hawaiian',      true,  false, false, false, 320, 394,  230, 288, 'K',    '13', 'WBB', '2. Above Average',      'BBB',  75],
+  ['Tyler Brandt',            'M', 'White',                true,  false, false, false, 325, 388,  215, 270, 'J',    '11', 'BBB', '3. Average',            'BBB',  65],
+  ['Aubree Nakamura',         'F', 'Japanese',             false, false, false, false, 331, 385,  240, 296, 'J',    '12', 'BBT', '4. Below Average',      'BBB',  55],
+  ['Keoni Pahia',             'M', 'Native Hawaiian',      true,  false, false, false, 318, 380,  225, 262, 'I',    '10', 'WWB', '2. Above Average',      'WBB',  80],
+  ['Rosie Hendricks',         'F', 'White',                false, false, false, false, 336, 379,  235, 250, 'J',    '9',  'BTT', '5. Well Below Average', 'BBB',  30],
+  ['Makoa Kauhane',           'M', 'Native Hawaiian',      true,  false, false, false, 300, 370,  190, 248, 'H',    '12', 'WWW', '1. Well Above Average', 'WBB',  85],
+  ['Kimson Ioanis',           'M', 'Micronesian',          true,  false, true,  false, 290, 340,  150, 200, 'G',    '10', '',    '',                     '',     null],
+  ['Lehua Kamai',             'F', 'Native Hawaiian',      true,  true,  false, false, 305, 362,  205, 240, 'G',    '11', 'WWW', '3. Average',            'WWB',  60],
+  ['Carter Lowell',           'M', 'White',                true,  true,  false, false, 298, 330,  170, 205, 'F',    '9',  'WWW', '4. Below Average',      'WWW',  25],
+  ['Nalu Kekona',             'M', 'Native Hawaiian',      true,  true,  false, false, 310, 305,  180, 175, 'H',    '8',  'WBW', '5. Well Below Average', 'WBW', -10],
+  ['Anela Domingo',           'F', 'Filipino',             true,  false, false, false, 285, 344,  165, 230, 'G',    '12', 'WWW', '2. Above Average',      'WWB',  70],
+  ['Merina Sapun',            'F', 'Micronesian',          true,  false, true,  false, 270, 318,  140, 185, 'E',    '10', 'WWW', '3. Average',            'WWW',  45],
+  ['Kaia Rivera',             'F', 'Hispanic',             true,  false, false, false, 312, 368,  195, 215, 'H',    '11', 'WWB', '3. Average',            'WBB',  50],
+  ['Dominic Kalani-Reyes',    'M', 'Two or More Races',    false, false, false, false, 322, null, 210, 228, '',     '',   'BBB', '3. Average',            'BBB',  55]
+];
+
+/**
+ * The demo class as a sheet would return it: a header row plus one row per student, using the same
+ * column names as a real data tab. Levels are left blank so they are rated from the scores.
+ */
+function buildDemoGrid_() {
+  const ela = { A: 'Above Benchmark', T: 'At Benchmark', B: 'Below Benchmark', W: 'Well Below Benchmark' };
+  const math = { A: 'Above grade', T: 'On grade', B: 'Below grade', W: 'Far below grade' };
+  const y = DEMO_PRIOR_YEAR;
+  const header = ['Student ID', 'Name', 'Grade', 'Homeroom', 'Graduation Cohort', 'Tutoring',
+    TUTORING_GROUP_HEADER, TUTORING_TEACHER_HEADER,
+    'BOY DIBELS Level', 'BOY DIBELS Score', 'MOY DIBELS Level', 'MOY DIBELS Score',
+    'BOY IXL Level', 'BOY IXL Score', 'MOY IXL Level', 'MOY IXL Score', 'CP MOY S', 'CP MOY #',
+    'Race/Ethnicity', 'Gender', 'SPED', 'Disadvantaged', 'EL', 'Kaiapuni', '504',
+    y + ' ELA BOY', y + ' ELA MOY', y + ' ELA EOY', y + ' ELA Growth',
+    y + ' Math BOY', y + ' Math MOY', y + ' Math EOY', y + ' Math Growth'];
+  const yn = function(b) { return b ? 'Yes' : 'No'; };
+  const num = function(n) { return n === null || n === undefined ? '' : n; };
+  const levels = function(codes, names) {
+    return [0, 1, 2].map(function(i) { return codes.charAt(i) ? names[codes.charAt(i)] : ''; });
+  };
+  const rows = DEMO_ROSTER.map(function(s, i) {
+    const dMoy = s[8];
+    const inTutoring = dMoy !== null && dMoy < DIBELS_8TH_GOALS['3'].MOY.core;
+    return [
+      'DEMO-' + (301 + i), s[0], '3', DEMO_HOMEROOM, DEMO_COHORT, inTutoring ? 'Yes' : 'No', '', '',
+      '', num(s[7]), '', num(dMoy), '', num(s[9]), '', num(s[10]), s[11], s[12],
+      s[2], s[1], yn(s[4]), yn(s[3]), yn(s[5]), 'No', yn(s[6])
+    ].concat(levels(s[13], ela), [s[14]], levels(s[15], math), [num(s[16])]);
+  });
+  return [header].concat(rows);
+}
+
+/** Stops the demo class from ever being written to the spreadsheet. */
+function assertNotDemo_(dataTab) {
+  if (String(dataTab || '').trim() === DEMO_TAB_NAME) throw new Error('The demo class is not saved to the spreadsheet.');
 }
